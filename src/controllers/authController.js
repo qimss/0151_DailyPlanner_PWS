@@ -1,0 +1,312 @@
+const bcrypt = require('bcryptjs');
+const { Op } = require('sequelize');
+const { User } = require('../models');
+const {
+  generateTokens,
+  verifyRefreshToken,
+  revokeRefreshToken,
+  isRefreshTokenRevoked,
+} = require('../utils/jwt');
+
+async function checkEmail(req, res) {
+  try {
+    const { email } = req.query;
+
+    const existing = await User.findOne({ where: { email }, attributes: ['id'] });
+    return res.json({
+      success: true,
+      available: !existing,
+    });
+  } catch (error) {
+    console.error('checkEmail error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Terjadi kesalahan pada server.',
+    });
+  }
+}
+
+async function register(req, res) {
+  try {
+    const {
+      nickname,
+      email,
+      password,
+      wake_time,
+      sleep_time,
+      productive_start,
+      productive_end,
+    } = req.body;
+
+    const existing = await User.findOne({ where: { email } });
+    if (existing) {
+      return res.status(409).json({
+        success: false,
+        message: 'Email sudah terdaftar.',
+      });
+    }
+
+    const password_hash = await bcrypt.hash(password, 10);
+
+    const user = await User.create({
+      nickname,
+      email,
+      password_hash,
+      ...(wake_time && { wake_time }),
+      ...(sleep_time && { sleep_time }),
+      ...(productive_start && { productive_start }),
+      ...(productive_end && { productive_end }),
+    });
+
+    const tokens = generateTokens(user);
+
+    return res.status(201).json({
+      success: true,
+      message: 'Registrasi berhasil.',
+      data: {
+        user: user.toSafeJSON(),
+        ...tokens,
+      },
+    });
+  } catch (error) {
+    console.error('register error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Gagal melakukan registrasi.',
+    });
+  }
+}
+
+async function login(req, res) {
+  try {
+    const { identifier, password } = req.body;
+
+    const user = await User.findOne({ 
+      where: {
+      [Op.or]: [
+        { email: identifier.toLowerCase() },
+        { nickname: identifier }
+      ],
+    },
+    });
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Email atau password salah.',
+      });
+    }
+
+    const isMatch = await bcrypt.compare(password, user.password_hash);
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        message: 'Email atau password salah.',
+      });
+    }
+
+    const tokens = generateTokens(user);
+
+    return res.json({
+      success: true,
+      message: 'Login berhasil.',
+      data: {
+        user: user.toSafeJSON(),
+        ...tokens,
+      },
+    });
+  } catch (error) {
+    console.error('login error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Gagal melakukan login.',
+    });
+  }
+}
+
+async function refreshToken(req, res) {
+  try {
+    const { refreshToken: token } = req.body;
+
+    if (isRefreshTokenRevoked(token)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh token sudah dicabut. Silakan login ulang.',
+      });
+    }
+
+    let decoded;
+    try {
+      decoded = verifyRefreshToken(token);
+    } catch {
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh token tidak valid atau kedaluwarsa.',
+      });
+    }
+
+    const user = await User.findByPk(decoded.id);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Pengguna tidak ditemukan.',
+      });
+    }
+
+    // Rotate refresh token
+    revokeRefreshToken(token);
+    const tokens = generateTokens(user);
+
+    return res.json({
+      success: true,
+      message: 'Token berhasil diperbarui.',
+      data: tokens,
+    });
+  } catch (error) {
+    console.error('refreshToken error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Gagal memperbarui token.',
+    });
+  }
+}
+
+async function logout(req, res) {
+  try {
+    const { refreshToken: token } = req.body || {};
+    revokeRefreshToken(token);
+
+    return res.json({
+      success: true,
+      message: 'Logout berhasil.',
+    });
+  } catch (error) {
+    console.error('logout error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Gagal melakukan logout.',
+    });
+  }
+}
+
+async function getProfile(req, res) {
+  try {
+    const user = await User.findByPk(req.user.id);
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'Pengguna tidak ditemukan.',
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: user.toSafeJSON(),
+    });
+  } catch (error) {
+    console.error('getProfile error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Gagal mengambil profil pengguna.',
+    });
+  }
+}
+
+async function updateProfile(req, res) {
+  try {
+    const user = await User.findByPk(req.user.id);
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'Pengguna tidak ditemukan.',
+      });
+    }
+
+    const {
+      nickname,
+      wake_time,
+      sleep_time,
+      productive_start,
+      productive_end,
+      current_password,
+      new_password,
+    } = req.body;
+
+    if (new_password) {
+      const isMatch = await bcrypt.compare(current_password, user.password_hash);
+      if (!isMatch) {
+        return res.status(401).json({
+          success: false,
+          message: 'Password lama tidak sesuai.',
+        });
+      }
+      user.password_hash = await bcrypt.hash(new_password, 10);
+    }
+
+    if (nickname !== undefined) user.nickname = nickname;
+    if (wake_time !== undefined) user.wake_time = wake_time;
+    if (sleep_time !== undefined) user.sleep_time = sleep_time;
+    if (productive_start !== undefined) user.productive_start = productive_start;
+    if (productive_end !== undefined) user.productive_end = productive_end;
+
+    await user.save();
+
+    return res.json({
+      success: true,
+      message: 'Profil berhasil diperbarui.',
+      data: user.toSafeJSON(),
+    });
+  } catch (error) {
+    console.error('updateProfile error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Gagal memperbarui profil.',
+    });
+  }
+}
+
+async function deleteAccount(req, res) {
+  try {
+    const { password, refreshToken: token } = req.body;
+
+    const user = await User.findByPk(req.user.id);
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'Pengguna tidak ditemukan.',
+      });
+    }
+
+    const isMatch = await bcrypt.compare(password, user.password_hash);
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        message: 'Password tidak sesuai.',
+      });
+    }
+
+    revokeRefreshToken(token);
+    await user.destroy();
+
+    return res.json({
+      success: true,
+      message: 'Akun beserta seluruh data terkait berhasil dihapus permanen.',
+    });
+  } catch (error) {
+    console.error('deleteAccount error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Gagal menghapus akun.',
+    });
+  }
+}
+
+module.exports = {
+  checkEmail,
+  register,
+  login,
+  refreshToken,
+  logout,
+  getProfile,
+  updateProfile,
+  deleteAccount,
+};
