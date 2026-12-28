@@ -1,12 +1,12 @@
 const { Op } = require('sequelize');
-const { Routine } = require('../models');
-const { toSeconds } = require('../validators/routineValidators');
+const { sequelize, User, Routine } = require('../models');
+const { toSeconds } = require('../validators/routine.validators');
 
 function normalizeTime(timeStr) {
   return timeStr.length === 5 ? `${timeStr}:00` : timeStr;
 }
 
-async function findConflictingRoutine({ userId, dayOfWeek, startTime, endTime, excludeId = null }) {
+async function findConflictingRoutine({ userId, dayOfWeek, startTime, endTime, excludeId = null, transaction = undefined }) {
   const where = {
     user_id: userId,
     day_of_week: dayOfWeek,
@@ -18,7 +18,7 @@ async function findConflictingRoutine({ userId, dayOfWeek, startTime, endTime, e
     where.id = { [Op.ne]: excludeId };
   }
 
-  return Routine.findOne({ where });
+  return Routine.findOne({ where, transaction });
 }
 
 async function getRoutines(req, res, next) {
@@ -84,34 +84,49 @@ async function createRoutine(req, res, next) {
     const start_time = normalizeTime(req.body.start_time);
     const end_time = normalizeTime(req.body.end_time);
 
-    const conflict = await findConflictingRoutine({
-      userId: req.user.id,
-      dayOfWeek: day_of_week,
-      startTime: start_time,
-      endTime: end_time,
+    const result = await sequelize.transaction(async (transaction) => {
+      // Lock the user's row to serialize concurrent schedule conflict checks
+      await User.findByPk(req.user.id, { transaction, lock: transaction.LOCK.UPDATE });
+
+      const conflict = await findConflictingRoutine({
+        userId: req.user.id,
+        dayOfWeek: day_of_week,
+        startTime: start_time,
+        endTime: end_time,
+        transaction,
+      });
+
+      if (conflict) {
+        return { conflict: true };
+      }
+
+      const routine = await Routine.create(
+        {
+          user_id: req.user.id,
+          title,
+          category,
+          day_of_week,
+          start_time,
+          end_time,
+          location: location || null,
+        },
+        { transaction }
+      );
+
+      return { conflict: false, routine };
     });
 
-    if (conflict) {
+    if (result.conflict) {
       return res.status(409).json({
         success: false,
         message: 'Jadwal bentrok dengan agenda lain',
       });
     }
 
-    const routine = await Routine.create({
-      user_id: req.user.id,
-      title,
-      category,
-      day_of_week,
-      start_time,
-      end_time,
-      location: location || null,
-    });
-
     return res.status(201).json({
       success: true,
       message: 'Jadwal rutin berhasil ditambahkan.',
-      data: routine,
+      data: result.routine,
     });
   } catch (error) {
     return next(error);
@@ -128,56 +143,80 @@ async function updateRoutine(req, res, next) {
       });
     }
 
-    const routine = await Routine.findOne({
-      where: { id: routineId, user_id: req.user.id },
+    const result = await sequelize.transaction(async (transaction) => {
+      // Lock the user's row to serialize concurrent schedule conflict checks
+      await User.findByPk(req.user.id, { transaction, lock: transaction.LOCK.UPDATE });
+
+      const routine = await Routine.findOne({
+        where: { id: routineId, user_id: req.user.id },
+        transaction,
+      });
+
+      if (!routine) {
+        return { notFound: true };
+      }
+
+      const nextDay = req.body.day_of_week ?? routine.day_of_week;
+      const nextStart = req.body.start_time ? normalizeTime(req.body.start_time) : routine.start_time;
+      const nextEnd = req.body.end_time ? normalizeTime(req.body.end_time) : routine.end_time;
+
+      if (toSeconds(nextEnd) <= toSeconds(nextStart)) {
+        return { invalidTime: true };
+      }
+
+      const conflict = await findConflictingRoutine({
+        userId: req.user.id,
+        dayOfWeek: nextDay,
+        startTime: nextStart,
+        endTime: nextEnd,
+        excludeId: routine.id,
+        transaction,
+      });
+
+      if (conflict) {
+        return { conflict: true };
+      }
+
+      await routine.update(
+        {
+          title: req.body.title ?? routine.title,
+          category: req.body.category ?? routine.category,
+          day_of_week: nextDay,
+          start_time: nextStart,
+          end_time: nextEnd,
+          location: req.body.location === undefined ? routine.location : req.body.location || null,
+        },
+        { transaction }
+      );
+
+      return { routine };
     });
 
-    if (!routine) {
+    if (result.notFound) {
       return res.status(404).json({
         success: false,
         message: 'Jadwal rutin tidak ditemukan.',
       });
     }
 
-    const nextDay = req.body.day_of_week ?? routine.day_of_week;
-    const nextStart = req.body.start_time ? normalizeTime(req.body.start_time) : routine.start_time;
-    const nextEnd = req.body.end_time ? normalizeTime(req.body.end_time) : routine.end_time;
-
-    if (toSeconds(nextEnd) <= toSeconds(nextStart)) {
+    if (result.invalidTime) {
       return res.status(400).json({
         success: false,
         message: 'Jam selesai harus lebih besar dari jam mulai.',
       });
     }
 
-    const conflict = await findConflictingRoutine({
-      userId: req.user.id,
-      dayOfWeek: nextDay,
-      startTime: nextStart,
-      endTime: nextEnd,
-      excludeId: routine.id,
-    });
-
-    if (conflict) {
+    if (result.conflict) {
       return res.status(409).json({
         success: false,
         message: 'Jadwal bentrok dengan agenda lain',
       });
     }
 
-    await routine.update({
-      title: req.body.title ?? routine.title,
-      category: req.body.category ?? routine.category,
-      day_of_week: nextDay,
-      start_time: nextStart,
-      end_time: nextEnd,
-      location: req.body.location === undefined ? routine.location : req.body.location || null,
-    });
-
     return res.json({
       success: true,
       message: 'Jadwal rutin berhasil diperbarui.',
-      data: routine,
+      data: result.routine,
     });
   } catch (error) {
     return next(error);

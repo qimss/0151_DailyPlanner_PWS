@@ -1,18 +1,18 @@
 const express = require('express');
-const authenticateToken = require('../middleware/authMiddleware');
-const validate = require('../middleware/validateMiddleware');
+const authenticateToken = require('../middleware/auth.middleware');
+const validate = require('../middleware/validate.middleware');
 const {
   createRoutineSchema,
   updateRoutineSchema,
   listRoutineQuerySchema,
-} = require('../validators/routineValidators');
+} = require('../validators/routine.validators');
 const {
   getRoutines,
   getRoutineById,
   createRoutine,
   updateRoutine,
   deleteRoutine,
-} = require('../controllers/routineController');
+} = require('../controllers/routine.controller');
 
 const router = express.Router();
 
