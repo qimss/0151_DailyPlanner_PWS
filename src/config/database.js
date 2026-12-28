@@ -2,7 +2,17 @@ const { Sequelize } = require('sequelize');
 require('dotenv').config();
 const pg = require('pg');
 
-const connectionUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+const rawConnectionUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+let connectionUrl = rawConnectionUrl;
+if (rawConnectionUrl) {
+  try {
+    const parsedUrl = new URL(rawConnectionUrl);
+    parsedUrl.searchParams.delete('sslmode');
+    connectionUrl = parsedUrl.toString();
+  } catch {
+    connectionUrl = rawConnectionUrl;
+  }
+}
 const useSsl =
   process.env.DB_SSL === 'true' ||
   Boolean(connectionUrl) ||
