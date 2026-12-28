@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DailyPlanner AI Assistant</title>
+  <link rel="stylesheet" href="/chatbot/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Login View -->
+    <section id="loginView" class="login-wrapper">
+      <div class="login-card">
+        <div class="brand-badge">DP</div>
+        <h1>DailyPlanner AI Assistant</h1>
+        <p class="subtitle">Masuk dengan akun DailyPlanner kamu untuk berdiskusi dengan asisten yang terhubung langsung ke jadwal &amp; database.</p>
+
+        <form id="loginForm" class="login-form">
+          <label>
+            <span>Email atau Nickname</span>
+            <input id="identifierInput" type="text" placeholder="contoh: aqim@email.com" required autocomplete="username" />
+          </label>
+          <label>
+            <span>Password</span>
+            <input id="passwordInput" type="password" placeholder="Masukkan password" required autocomplete="current-password" />
+          </label>
+          <p id="loginError" class="error-text hidden"></p>
+          <button id="loginBtn" type="submit" class="btn-primary">Masuk ke Chatbot</button>
+        </form>
+
+        <div class="login-links">
+          <a href="/api-docs" target="_blank" rel="noopener">Swagger UI (/api-docs)</a>
+          <span>•</span>
+          <a href="/api/health" target="_blank" rel="noopener">Health Check</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chat View -->
+    <section id="chatView" class="chat-wrapper hidden">
+      <header class="chat-header">
+        <div class="header-left">
+          <div class="brand-badge sm">DP</div>
+          <div>
+            <h2>DailyPlanner AI Assistant</h2>
+            <p id="contextStatus" class="context-status">Memuat konteks database...</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <a href="/api-docs" target="_blank" rel="noopener" class="btn-ghost">Swagger UI</a>
+          <button id="resetBtn" type="button" class="btn-ghost">Reset</button>
+          <button id="logoutBtn" type="button" class="btn-ghost danger">Keluar</button>
+        </div>
+      </header>
+
+      <main id="chatMessages" class="chat-messages">
+        <div class="welcome-box">
+          <h3>Halo! Ada yang bisa saya bantu hari ini?</h3>
+          <p>Saya terhubung langsung ke data rutinitas, tugas, target mingguan, dan evaluasi bulanan kamu.</p>
+          <div class="quick-prompts">
+            <button type="button" class="chip" data-prompt="Jadwal dan tugas saya hari ini apa saja?">Jadwal hari ini</button>
+            <button type="button" class="chip" data-prompt="Tugas mana saja yang belum selesai atau terlambat?">Tugas belum selesai</button>
+            <button type="button" class="chip" data-prompt="Bagaimana progres target mingguan saya saat ini?">Target mingguan</button>
+            <button type="button" class="chip" data-prompt="Ringkas hasil evaluasi produktivitas bulan terbaru saya.">Evaluasi bulan ini</button>
+          </div>
+        </div>
+      </main>
+
+      <footer class="chat-footer">
+        <form id="chatForm" class="chat-form">
+          <textarea
+            id="chatInput"
+            rows="1"
+            placeholder="Tanyakan jadwal, tugas, target, atau evaluasi kamu..."
+            required
+          ></textarea>
+          <button id="sendBtn" type="submit" class="btn-send">Kirim</button>
+        </form>
+        <p class="footer-note">Powered by Gemini AI • Konteks realtime Supabase (WIB)</p>
+      </footer>
+    </section>
+  </div>
+
+  <script src="/chatbot/script.js"></script>
+</body>
+</html>
