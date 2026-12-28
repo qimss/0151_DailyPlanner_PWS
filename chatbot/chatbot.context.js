@@ -109,7 +109,7 @@ async function buildUserContext(userId) {
     }),
     WeeklyGoal.findAll({
       where: { user_id: userId },
-      attributes: ['title', 'category', 'target_value', 'current_value', 'unit', 'period', 'week_start_date'],
+      attributes: ['title', 'category', 'target_value', 'current_value', 'unit', 'week_start_date', 'week_end_date'],
       order: [['week_start_date', 'DESC']],
       limit: 15,
     }),
