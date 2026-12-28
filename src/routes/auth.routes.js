@@ -1,14 +1,15 @@
 const express = require('express');
-const authenticateToken = require('../middleware/authMiddleware');
-const validate = require('../middleware/validateMiddleware');
+const authenticateToken = require('../middleware/auth.middleware');
+const validate = require('../middleware/validate.middleware');
 const {
   checkEmailSchema,
   registerSchema,
   loginSchema,
   refreshSchema,
+  logoutSchema,
   updateProfileSchema,
   deleteAccountSchema,
-} = require('../validators/authValidators');
+} = require('../validators/auth.validators');
 
 const {
   checkEmail,
@@ -19,7 +20,7 @@ const {
   getProfile,
   updateProfile,
   deleteAccount,
-} = require('../controllers/authController');
+} = require('../controllers/auth.controller');
 
 const router = express.Router();
 
@@ -28,7 +29,7 @@ router.get('/check-email', validate(checkEmailSchema, 'query'), checkEmail);
 router.post('/register', validate(registerSchema), register);
 router.post('/login', validate(loginSchema), login);
 router.post('/refresh', validate(refreshSchema), refreshToken);
-router.post('/logout', logout);
+router.post('/logout', validate(logoutSchema), logout);
 
 // Protected routes
 router.get('/profile', authenticateToken, getProfile);

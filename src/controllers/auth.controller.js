@@ -10,7 +10,7 @@ const {
 
 async function checkEmail(req, res) {
   try {
-    const { email } = req.query;
+    const email = String(req.query.email || '').trim().toLowerCase();
 
     const existing = await User.findOne({ where: { email }, attributes: ['id'] });
     return res.json({
@@ -30,19 +30,19 @@ async function register(req, res) {
   try {
     const {
       nickname,
-      email,
       password,
       wake_time,
       sleep_time,
       productive_start,
       productive_end,
     } = req.body;
+    const email = String(req.body.email || '').trim().toLowerCase();
 
     const existing = await User.findOne({ where: { email } });
     if (existing) {
       return res.status(409).json({
         success: false,
-        message: 'Email sudah terdaftar.',
+        message: 'Email Terdaftar',
       });
     }
 
@@ -127,7 +127,7 @@ async function refreshToken(req, res) {
   try {
     const { refreshToken: token } = req.body;
 
-    if (isRefreshTokenRevoked(token)) {
+    if (await isRefreshTokenRevoked(token)) {
       return res.status(401).json({
         success: false,
         message: 'Refresh token sudah dicabut. Silakan login ulang.',
@@ -153,7 +153,7 @@ async function refreshToken(req, res) {
     }
 
     // Rotate refresh token
-    revokeRefreshToken(token);
+    await revokeRefreshToken(token);
     const tokens = generateTokens(user);
 
     return res.json({
@@ -173,7 +173,7 @@ async function refreshToken(req, res) {
 async function logout(req, res) {
   try {
     const { refreshToken: token } = req.body || {};
-    revokeRefreshToken(token);
+    await revokeRefreshToken(token);
 
     return res.json({
       success: true,
@@ -284,12 +284,12 @@ async function deleteAccount(req, res) {
       });
     }
 
-    revokeRefreshToken(token);
+    await revokeRefreshToken(token);
     await user.destroy();
 
     return res.json({
       success: true,
-      message: 'Akun beserta seluruh data terkait berhasil dihapus permanen.',
+      message: 'Berhasil Hapus',
     });
   } catch (error) {
     console.error('deleteAccount error:', error);

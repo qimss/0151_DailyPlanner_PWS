@@ -2,6 +2,11 @@ const Joi = require('joi');
 
 const TIME_REGEX = /^([01]\d|2[0-3]):([0-5]\d)(:[0-5]\d)?$/;
 
+function toSeconds(timeStr) {
+  const parts = timeStr.split(':').map(Number);
+  return parts[0] * 3600 + parts[1] * 60 + (parts[2] || 0);
+}
+
 const timeSchema = Joi.string().pattern(TIME_REGEX).messages({
   'string.pattern.base': 'Format jam harus HH:MM atau HH:MM:SS (contoh: 08:00 atau 08:00:00).',
 });
@@ -55,6 +60,10 @@ const refreshSchema = Joi.object({
   }),
 });
 
+const logoutSchema = Joi.object({
+  refreshToken: Joi.string().allow('', null).optional(),
+});
+
 const updateProfileSchema = Joi.object({
   nickname: Joi.string().trim().min(2).max(50).optional().messages({
     'string.min': 'Nickname minimal 2 karakter.',
@@ -68,9 +77,21 @@ const updateProfileSchema = Joi.object({
   new_password: Joi.string().min(6).optional().messages({
     'string.min': 'Password baru minimal 6 karakter.',
   }),
-}).with('new_password', 'current_password').messages({
-  'object.with': 'Password lama wajib diisi untuk mengubah password.',
-});
+})
+  .with('new_password', 'current_password')
+  .custom((value, helpers) => {
+    if (
+      value.productive_start &&
+      value.productive_end &&
+      toSeconds(value.productive_end) <= toSeconds(value.productive_start)
+    ) {
+      return helpers.message('Jam selesai produktif harus lebih besar dari jam mulai produktif.');
+    }
+    return value;
+  })
+  .messages({
+    'object.with': 'Password lama wajib diisi untuk mengubah password.',
+  });
 
 const deleteAccountSchema = Joi.object({
   password: Joi.string().required().messages({
@@ -85,6 +106,7 @@ module.exports = {
   registerSchema,
   loginSchema,
   refreshSchema,
+  logoutSchema,
   updateProfileSchema,
   deleteAccountSchema,
 };
