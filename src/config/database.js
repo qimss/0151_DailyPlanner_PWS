@@ -15,7 +15,6 @@ const commonOptions = {
   dialectOptions: useSsl
     ? {
         ssl: {
-          require: true,
           rejectUnauthorized: false,
         },
       }
