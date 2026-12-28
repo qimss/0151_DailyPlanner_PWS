@@ -65,7 +65,12 @@ function withTimeout(promise, ms = 8000) {
 
 async function recommendOrRescheduleSlots(payload, mode = 'recommend') {
   const ai = getGeminiClient();
-  const model = process.env.GEMINI_SLOT_MODEL ;
+  const model = process.env.GEMINI_SLOT_MODEL && process.env.GEMINI_SLOT_MODEL.trim();
+  if (!model) {
+    const error = new Error('GEMINI_SLOT_MODEL belum dikonfigurasi pada server.');
+    error.status = 503;
+    throw error;
+  }
 
   const systemInstruction = [
     'Kamu adalah asisten manajemen waktu mahasiswa (DailyPlanner).',
@@ -108,7 +113,12 @@ async function recommendOrRescheduleSlots(payload, mode = 'recommend') {
 
 async function generateMonthlyEvaluation(recapData) {
   const ai = getGeminiClient();
-  const model = process.env.GEMINI_EVAL_MODEL || 'gemini-helium';
+  const model = process.env.GEMINI_EVAL_MODEL && process.env.GEMINI_EVAL_MODEL.trim();
+  if (!model) {
+    const error = new Error('GEMINI_EVAL_MODEL belum dikonfigurasi pada server.');
+    error.status = 503;
+    throw error;
+  }
 
   const systemInstruction = [
     'Kamu adalah mentor produktivitas mahasiswa di aplikasi DailyPlanner.',
