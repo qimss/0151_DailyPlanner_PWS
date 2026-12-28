@@ -1,0 +1,1947 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "DailyPlanner API",
+    "version": "1.0.0",
+    "description": "Dokumentasi REST API backend **DailyPlanner** (Node.js, Express 5, PostgreSQL, Sequelize, JWT, Joi, Gemini AI).\n\n### Autentikasi\nEndpoint privat menggunakan `Authorization: Bearer <accessToken>` yang diperoleh dari `POST /api/auth/login` atau `POST /api/auth/register`. Refresh token dirotasi setiap kali `POST /api/auth/refresh` dipanggil dan dicabut ke tabel `revoked_tokens`.\n\n### Catatan Format\n- Tanggal: `YYYY-MM-DD` (contoh: `2026-12-28`)\n- Jam: `HH:MM` atau `HH:MM:SS` (disimpan dan dikembalikan sebagai `HH:MM:SS`)\n- Hari (`day_of_week`): `Senin`, `Selasa`, `Rabu`, `Kamis`, `Jumat`, `Sabtu`, `Minggu` (tanpa tanda apostrof pada `Jumat`)\n- Timestamp `deadline`: ISO 8601 (contoh: `2026-12-30T16:59:00.000Z`)"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3000",
+      "description": "Local Development Server"
+    }
+  ],
+  "tags": [
+    { "name": "Health", "description": "Pengecekan status API" },
+    { "name": "Auth", "description": "Registrasi, login, rotasi/pencabutan token JWT, profil, dan hapus akun" },
+    { "name": "Routines", "description": "Jadwal rutin mingguan dengan proteksi bentrok waktu (strict overlap)" },
+    { "name": "Tasks", "description": "Aktivitas harian, penyelesaian, dan linimasa gabungan rutinitas + aktivitas" },
+    { "name": "Goals", "description": "Target mingguan (Senin–Minggu) dan progres otomatis dari penyelesaian aktivitas" },
+    { "name": "AI Scheduling", "description": "Rekomendasi slot kosong dan penjadwalan ulang berbasis Gemini AI dengan fallback deterministik" },
+    { "name": "Evaluations", "description": "Evaluasi produktivitas mingguan, arsip bulanan, dan analisis tren AI" }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Cek status API",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "description": "Server berjalan normal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "timestamp"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "DailyPlanner API is running" },
+                    "timestamp": { "type": "string", "format": "date-time", "example": "2026-12-28T12:00:00.000Z" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/timeline": {
+      "get": {
+        "tags": ["Tasks"],
+        "summary": "Ambil linimasa harian (gabungan routines dan tasks)",
+        "description": "Menggabungkan jadwal rutin sesuai nama hari dari `date` dan aktivitas pada `scheduled_date = date`, diurutkan berdasarkan `start_time ASC`.",
+        "operationId": "getTimeline",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": true,
+            "description": "Tanggal linimasa (YYYY-MM-DD)",
+            "schema": { "$ref": "#/components/schemas/DateString" },
+            "example": "2026-12-28"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Linimasa berhasil diambil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Linimasa harian berhasil diambil." },
+                    "data": {
+                      "type": "object",
+                      "required": ["date", "day_of_week", "routines", "tasks", "items"],
+                      "properties": {
+                        "date": { "$ref": "#/components/schemas/DateString" },
+                        "day_of_week": { "$ref": "#/components/schemas/DayOfWeek" },
+                        "routines": {
+                          "type": "array",
+                          "items": { "$ref": "#/components/schemas/Routine" }
+                        },
+                        "tasks": {
+                          "type": "array",
+                          "items": { "$ref": "#/components/schemas/Task" }
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": { "$ref": "#/components/schemas/TimelineItem" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/auth/check-email": {
+      "get": {
+        "tags": ["Auth"],
+        "summary": "Cek ketersediaan email",
+        "operationId": "checkEmail",
+        "parameters": [
+          {
+            "name": "email",
+            "in": "query",
+            "required": true,
+            "description": "Alamat email yang akan dicek (dinormalisasi ke huruf kecil)",
+            "schema": { "type": "string", "format": "email" },
+            "example": "qimsss@gmail.com"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Hasil pengecekan ketersediaan email",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "available"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "available": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" }
+        }
+      }
+    },
+    "/api/auth/register": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Registrasi akun baru",
+        "operationId": "registerUser",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RegisterRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Registrasi berhasil dan token diterbitkan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AuthSuccessResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "409": {
+            "description": "Email sudah terdaftar",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Email Terdaftar" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Login menggunakan nickname atau email",
+        "operationId": "loginUser",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LoginRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Login berhasil",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AuthSuccessResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": {
+            "description": "Kredensial tidak cocok",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Email atau password salah." }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/refresh": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Perbarui access token (rotasi refresh token)",
+        "description": "Efek samping: refresh token lama disimpan hash-nya ke tabel `revoked_tokens` (tidak bisa dipakai ulang) dan sepasang token baru diterbitkan.",
+        "operationId": "refreshToken",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["refreshToken"],
+                "properties": {
+                  "refreshToken": { "type": "string", "example": "<refreshToken>" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token berhasil diperbarui",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Token berhasil diperbarui." },
+                    "data": { "$ref": "#/components/schemas/TokenPair" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": {
+            "description": "Refresh token sudah dicabut, tidak valid, kedaluwarsa, atau user tidak ditemukan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "examples": {
+                  "revoked": { "value": { "success": false, "message": "Refresh token sudah dicabut. Silakan login ulang." } },
+                  "invalid": { "value": { "success": false, "message": "Refresh token tidak valid atau kedaluwarsa." } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Logout dan cabut refresh token",
+        "description": "Efek samping: bila `refreshToken` dikirim, hash token disimpan ke `revoked_tokens` dan token expired otomatis dibersihkan.",
+        "operationId": "logoutUser",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "refreshToken": { "type": "string", "nullable": true, "example": "<refreshToken>" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Logout berhasil",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" },
+                "example": { "success": true, "message": "Logout berhasil." }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" }
+        }
+      }
+    },
+    "/api/auth/profile": {
+      "get": {
+        "tags": ["Auth"],
+        "summary": "Ambil profil pengguna aktif",
+        "operationId": "getProfile",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Profil pengguna",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": { "$ref": "#/components/schemas/User" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "tags": ["Auth"],
+        "summary": "Perbarui profil atau password",
+        "description": "Jika `new_password` dikirim, `current_password` wajib disertakan. Bila `productive_start` dan `productive_end` dikirim bersama, jam selesai produktif harus lebih besar dari jam mulai.",
+        "operationId": "updateProfile",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UpdateProfileRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Profil berhasil diperbarui",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Profil berhasil diperbarui." },
+                    "data": { "$ref": "#/components/schemas/User" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": {
+            "description": "Token tidak valid atau password lama salah",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Password lama tidak sesuai." }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/auth/account": {
+      "delete": {
+        "tags": ["Auth"],
+        "summary": "Hapus akun pengguna secara permanen",
+        "description": "Efek samping: mencabut `refreshToken` (jika dikirim) dan menghapus akun beserta data terkait (`CASCADE` pada `routines`, `tasks`, `weekly_goals`, `weekly_evaluations`, `monthly_evaluations`).",
+        "operationId": "deleteAccount",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["password"],
+                "properties": {
+                  "password": { "type": "string", "example": "<currentPassword>" },
+                  "refreshToken": { "type": "string", "example": "<refreshToken>" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Akun berhasil dihapus",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" },
+                "example": { "success": true, "message": "Berhasil Hapus" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": {
+            "description": "Token tidak valid atau password verifikasi salah",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Password tidak sesuai." }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/routines": {
+      "get": {
+        "tags": ["Routines"],
+        "summary": "Ambil daftar jadwal rutin",
+        "description": "Mengembalikan daftar rutinitas milik pengguna terurut `start_time ASC`.",
+        "operationId": "listRoutines",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "day_of_week",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/DayOfWeek" }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/RoutineCategory" }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "Pencarian judul (case-insensitive, maks 100 karakter)",
+            "schema": { "type": "string", "maxLength": 100 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar rutinitas (bisa kosong)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Daftar rutinitas berhasil diambil." },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/Routine" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      },
+      "post": {
+        "tags": ["Routines"],
+        "summary": "Tambah jadwal rutin baru",
+        "description": "Pengecekan bentrok dilakukan dalam transaksi dengan `SELECT ... FOR UPDATE` pada baris user. Perbandingan waktu memakai strict `<` dan `>` sehingga jadwal back-to-back (mis. `07:00–08:50` lalu `08:50–10:30`) diperbolehkan.",
+        "operationId": "createRoutine",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RoutineCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Jadwal rutin berhasil ditambahkan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RoutineResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "409": {
+            "description": "Bentrok dengan rutinitas lain pada hari yang sama",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Jadwal bentrok dengan agenda lain" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/routines/{id}": {
+      "get": {
+        "tags": ["Routines"],
+        "summary": "Ambil detail jadwal rutin",
+        "operationId": "getRoutineById",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "responses": {
+          "200": {
+            "description": "Detail rutinitas",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RoutineResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "tags": ["Routines"],
+        "summary": "Perbarui jadwal rutin",
+        "description": "Minimal satu field harus dikirim. Pengecekan bentrok mengabaikan record yang sedang diperbarui (`id != :id`).",
+        "operationId": "updateRoutine",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RoutineUpdateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Jadwal rutin berhasil diperbarui",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RoutineResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "Bentrok dengan rutinitas lain pada hari tujuan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Jadwal bentrok dengan agenda lain" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Routines"],
+        "summary": "Hapus jadwal rutin",
+        "operationId": "deleteRoutine",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "responses": {
+          "200": {
+            "description": "Jadwal rutin berhasil dihapus",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" },
+                "example": { "success": true, "message": "Jadwal rutin berhasil dihapus." }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/tasks": {
+      "get": {
+        "tags": ["Tasks"],
+        "summary": "Ambil daftar aktivitas",
+        "description": "Mengembalikan daftar aktivitas terurut `scheduled_date ASC, start_time ASC`.",
+        "operationId": "listTasks",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/DateString" }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/TaskCategory" }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/TaskStatus" }
+          },
+          {
+            "name": "is_ai_recommended",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean" }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 100 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar aktivitas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Daftar aktivitas berhasil diambil." },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/Task" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      },
+      "post": {
+        "tags": ["Tasks"],
+        "summary": "Tambah aktivitas baru",
+        "description": "Memeriksa bentrok waktu terhadap `routines` (berdasarkan hari dari `scheduled_date`) dan `tasks` lain pada tanggal yang sama. Field `deadline` wajib untuk kategori `Tugas Kampus`. Status awal selalu `Belum Selesai`.",
+        "operationId": "createTask",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TaskCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Aktivitas berhasil ditambahkan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": {
+            "description": "`goal_id` tidak ditemukan pada akun ini",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Target mingguan tidak ditemukan." }
+              }
+            }
+          },
+          "409": {
+            "description": "Waktu bertabrakan dengan rutinitas atau aktivitas lain",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Waktu bertabrakan dengan jadwal yang ada" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}": {
+      "get": {
+        "tags": ["Tasks"],
+        "summary": "Ambil detail aktivitas",
+        "operationId": "getTaskById",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "responses": {
+          "200": {
+            "description": "Detail aktivitas",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "tags": ["Tasks"],
+        "summary": "Perbarui aktivitas",
+        "description": "Minimal satu field wajib dikirim. Bila hasil perubahan menjadi kategori `Tugas Kampus`, `deadline` tidak boleh kosong.",
+        "operationId": "updateTask",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TaskUpdateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Aktivitas berhasil diperbarui",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "Waktu bertabrakan dengan rutinitas atau aktivitas lain",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Waktu bertabrakan dengan jadwal yang ada" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Tasks"],
+        "summary": "Hapus aktivitas",
+        "operationId": "deleteTask",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "responses": {
+          "200": {
+            "description": "Aktivitas berhasil dihapus",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" },
+                "example": { "success": true, "message": "Aktivitas Berhasil Dihapus" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/tasks/{id}/complete": {
+      "patch": {
+        "tags": ["Tasks"],
+        "summary": "Selesaikan atau laporkan status akhir aktivitas",
+        "description": "Efek samping otomatis:\n- `Tugas Kampus` dengan `is_submitted: false` (tanpa field `status`) otomatis menjadi `Tidak Mengumpulkan`.\n- `Lari` dengan `run_distance_km` dan `run_pace` otomatis menghitung `run_duration_minutes = distance * pace`.\n- `Hiburan Pribadi` dengan `actual_end_time` (tanpa `overtime_minutes`) otomatis menghitung selisih keterlambatan dari `end_time` (minimal 0).\n- Jika task memiliki `goal_id` dan berubah dari selain `Selesai` ke `Selesai`, `weekly_goals.current_value` otomatis bertambah (`task`: +1, `menit`: +durasi lari atau slot, `jam`: +durasi slot / 60).",
+        "operationId": "completeTask",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CompleteTaskRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Status aktivitas berhasil diperbarui",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/goals": {
+      "get": {
+        "tags": ["Goals"],
+        "summary": "Ambil daftar target mingguan",
+        "description": "Menyertakan relasi ringkas `Tasks` terkait pada setiap goal, terurut `week_start_date DESC, createdAt DESC`.",
+        "operationId": "listGoals",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "week_start",
+            "in": "query",
+            "required": false,
+            "description": "Tanggal awal minggu (Senin, YYYY-MM-DD)",
+            "schema": { "$ref": "#/components/schemas/DateString" }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/TaskCategory" }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 100 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar target mingguan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Daftar target mingguan berhasil diambil." },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/WeeklyGoalWithTasks" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      },
+      "post": {
+        "tags": ["Goals"],
+        "summary": "Buat target mingguan baru",
+        "description": "Periode otomatis dinormalisasi ke rentang Senin–Minggu dari `week_start_date` atau `period` (`this_week` / `next_week`). Jika `unit` tidak dikirim, default: `menit` untuk `Lari` & `Hiburan Pribadi`, `task` untuk `Tugas Kampus` & `Belajar Mandiri`.",
+        "operationId": "createGoal",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GoalCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Target mingguan berhasil dibuat",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/GoalResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/goals/{id}": {
+      "get": {
+        "tags": ["Goals"],
+        "summary": "Ambil detail target mingguan beserta daftar task",
+        "operationId": "getGoalById",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "responses": {
+          "200": {
+            "description": "Detail target mingguan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Detail target mingguan berhasil diambil." },
+                    "data": { "$ref": "#/components/schemas/WeeklyGoalWithTasks" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "tags": ["Goals"],
+        "summary": "Perbarui target mingguan",
+        "operationId": "updateGoal",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GoalUpdateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Target berhasil diperbarui",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/GoalResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "delete": {
+        "tags": ["Goals"],
+        "summary": "Hapus target mingguan",
+        "description": "Efek samping: `tasks.goal_id` yang merujuk goal ini otomatis menjadi `NULL` (`ON DELETE SET NULL`).",
+        "operationId": "deleteGoal",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "responses": {
+          "200": {
+            "description": "Target berhasil dihapus",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" },
+                "example": { "success": true, "message": "Target Berhasil Dihapus" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/ai/tasks": {
+      "get": {
+        "tags": ["AI Scheduling"],
+        "summary": "Ambil daftar aktivitas hasil rekomendasi AI",
+        "description": "Hanya mengembalikan task dengan `is_ai_recommended: true`.",
+        "operationId": "listAiTasks",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/DateString" }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/TaskCategory" }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/TaskStatus" }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 100 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar jadwal rekomendasi AI",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Daftar jadwal rekomendasi AI berhasil diambil." },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/Task" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/ai/recommend-slots": {
+      "post": {
+        "tags": ["AI Scheduling"],
+        "summary": "Minta rekomendasi hingga 3 slot waktu kosong",
+        "description": "Menghitung `free_slots` dari `wake_time`–`sleep_time` user dikurangi `routines` dan `tasks` pada `scheduled_date`. Meminta Gemini AI memilih maksimal 3 slot valid tanpa PII; bila Gemini gagal/timeout (8 detik) atau tidak dikonfigurasi, otomatis memakai **fallback deterministik** dari slot kosong nyata (`used_fallback: true`).",
+        "operationId": "recommendSlots",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RecommendSlotsRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rekomendasi slot berhasil dibuat",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Rekomendasi 3 slot waktu AI berhasil dibuat." },
+                    "data": {
+                      "type": "object",
+                      "required": ["scheduled_date", "day_of_week", "duration_minutes", "used_fallback", "options", "free_slots"],
+                      "properties": {
+                        "scheduled_date": { "$ref": "#/components/schemas/DateString" },
+                        "day_of_week": { "$ref": "#/components/schemas/DayOfWeek" },
+                        "duration_minutes": { "type": "integer", "example": 90 },
+                        "used_fallback": { "type": "boolean", "example": false },
+                        "options": {
+                          "type": "array",
+                          "maxItems": 3,
+                          "items": { "$ref": "#/components/schemas/SlotOption" }
+                        },
+                        "free_slots": {
+                          "type": "array",
+                          "items": { "$ref": "#/components/schemas/FreeSlot" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "Tidak ada slot kosong yang cukup pada tanggal tersebut",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Tidak ada slot waktu kosong yang cukup pada tanggal ini." }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ai/reschedule": {
+      "put": {
+        "tags": ["AI Scheduling"],
+        "summary": "Minta rekomendasi penjadwalan ulang aktivitas",
+        "description": "Mengembalikan maksimal 3 opsi slot kosong untuk memindahkan `task_id` (tidak langsung mengubah baris task di database; gunakan `PUT /api/tasks/{id}` untuk menerapkan slot terpilih). Mendukung fallback deterministik bila Gemini gagal/timeout.",
+        "operationId": "rescheduleTask",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RescheduleRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rekomendasi penjadwalan ulang berhasil dibuat",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Rekomendasi penjadwalan ulang AI berhasil dibuat." },
+                    "data": {
+                      "type": "object",
+                      "required": ["task", "target_date", "day_of_week", "duration_minutes", "used_fallback", "options", "free_slots"],
+                      "properties": {
+                        "task": { "$ref": "#/components/schemas/Task" },
+                        "target_date": { "$ref": "#/components/schemas/DateString" },
+                        "day_of_week": { "$ref": "#/components/schemas/DayOfWeek" },
+                        "duration_minutes": { "type": "integer", "example": 90 },
+                        "used_fallback": { "type": "boolean", "example": false },
+                        "options": {
+                          "type": "array",
+                          "maxItems": 3,
+                          "items": { "$ref": "#/components/schemas/SlotOption" }
+                        },
+                        "free_slots": {
+                          "type": "array",
+                          "items": { "$ref": "#/components/schemas/FreeSlot" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "Tidak ada slot kosong yang cukup pada tanggal tujuan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Tidak ada slot waktu kosong yang cukup untuk penjadwalan ulang pada tanggal ini." }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ai/tasks/{id}": {
+      "delete": {
+        "tags": ["AI Scheduling"],
+        "summary": "Hapus aktivitas rekomendasi AI",
+        "description": "Hanya menghapus aktivitas milik pengguna yang memiliki `is_ai_recommended: true`.",
+        "operationId": "deleteAiTask",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "responses": {
+          "200": {
+            "description": "Jadwal AI berhasil dihapus",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" },
+                "example": { "success": true, "message": "Jadwal AI Berhasil Dihapus" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/evaluations/weekly": {
+      "get": {
+        "tags": ["Evaluations"],
+        "summary": "Ambil daftar evaluasi mingguan",
+        "description": "Terurut `week_start_date DESC`. Filter `month` dan `year` hanya diterapkan bila keduanya dikirim bersamaan.",
+        "operationId": "listWeeklyEvaluations",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "week_start",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/DateString" }
+          },
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "maximum": 12 }
+          },
+          {
+            "name": "year",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 2020, "maximum": 2100 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar evaluasi mingguan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Daftar evaluasi mingguan berhasil diambil." },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/WeeklyEvaluation" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/evaluations/weekly/calculate": {
+      "post": {
+        "tags": ["Evaluations"],
+        "summary": "Hitung atau perbarui evaluasi mingguan",
+        "description": "Menghitung skor mingguan dari seluruh `tasks` dan kuota hiburan `weekly_goals` (default 60 menit bila tidak ada goal hiburan). Mengembalikan `201` jika baris baru dibuat atau `200` jika baris minggu tersebut diperbarui. Catatan: validator route hanya memvalidasi `query` (`week_start`).",
+        "operationId": "calculateWeeklyEvaluation",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "week_start",
+            "in": "query",
+            "required": false,
+            "description": "Tanggal di dalam minggu target (otomatis dinormalisasi ke Senin–Minggu); kosongkan untuk minggu berjalan",
+            "schema": { "$ref": "#/components/schemas/DateString" },
+            "example": "2026-12-21"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Evaluasi mingguan diperbarui",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WeeklyEvaluationResponse" }
+              }
+            }
+          },
+          "201": {
+            "description": "Evaluasi mingguan baru dibuat",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WeeklyEvaluationResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/evaluations/monthly": {
+      "get": {
+        "tags": ["Evaluations"],
+        "summary": "Ambil arsip evaluasi bulanan",
+        "description": "Terurut `year DESC, month DESC`. Parameter `search` mencari teks di `ai_feedback` dan `trend_status` (case-insensitive).",
+        "operationId": "listMonthlyEvaluations",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "maximum": 12 }
+          },
+          {
+            "name": "year",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 2020, "maximum": 2100 }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 100 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Arsip evaluasi bulanan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Arsip evaluasi bulanan berhasil diambil." },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/MonthlyEvaluation" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/evaluations/monthly/current": {
+      "get": {
+        "tags": ["Evaluations"],
+        "summary": "Ambil atau generate evaluasi bulanan dan tren 3 bulan",
+        "description": "Aturan:\n- Butuh minimal **2 bulan data** berbeda (`tasks` / `monthly_evaluations`). Jika kurang, mengembalikan `200` dengan `eligible: false` dan `evaluation: null`.\n- Jika sudah tersimpan di cache DB untuk `(year, month)`, mengembalikan `200` dengan `from_cache: true`.\n- Jika belum ada, mengagregasi `weekly_evaluations` bulan tersebut (atau fallback langsung dari `tasks`), memanggil Gemini AI (dengan fallback lokal bila gagal/timeout 10 detik), menyimpan ke `monthly_evaluations`, dan mengembalikan `201`.",
+        "operationId": "getCurrentMonthlyEvaluation",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "description": "Bulan (1–12), default bulan berjalan UTC",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 12 },
+            "example": 12
+          },
+          {
+            "name": "year",
+            "in": "query",
+            "required": false,
+            "description": "Tahun (2020–2100), default tahun berjalan UTC",
+            "schema": { "type": "integer", "minimum": 2020, "maximum": 2100 },
+            "example": 2026
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dimuat dari cache atau data belum memenuhi syarat 2 bulan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CurrentMonthlyEvaluationResponse" }
+              }
+            }
+          },
+          "201": {
+            "description": "Evaluasi bulanan baru berhasil digenerate dan disimpan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CurrentMonthlyEvaluationResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/evaluations/monthly/{id}": {
+      "get": {
+        "tags": ["Evaluations"],
+        "summary": "Ambil detail evaluasi bulanan",
+        "operationId": "getMonthlyEvaluationById",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "responses": {
+          "200": {
+            "description": "Detail evaluasi bulanan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Detail evaluasi bulanan berhasil diambil." },
+                    "data": { "$ref": "#/components/schemas/MonthlyEvaluation" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "delete": {
+        "tags": ["Evaluations"],
+        "summary": "Hapus arsip evaluasi bulanan",
+        "operationId": "deleteMonthlyEvaluation",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+        "responses": {
+          "200": {
+            "description": "Evaluasi bulanan berhasil dihapus",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" },
+                "example": { "success": true, "message": "Evaluasi bulanan berhasil dihapus." }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Masukkan `accessToken` hasil dari `POST /api/auth/login` atau `POST /api/auth/register`."
+      }
+    },
+    "parameters": {
+      "IdPathParam": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "ID integer positif resource",
+        "schema": { "type": "integer", "minimum": 1 },
+        "example": 1
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Validasi input gagal atau ID tidak valid",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "success": false, "message": "Format tanggal harus YYYY-MM-DD (contoh: 2026-12-28)." }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Token tidak dikirim, tidak valid, atau kedaluwarsa",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "success": false, "message": "Akses ditolak. Token otentikasi tidak ditemukan." }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Resource tidak ditemukan atau bukan milik pengguna aktif",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "success": false, "message": "Data tidak ditemukan." }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "DateString": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+        "example": "2026-12-28"
+      },
+      "TimeString": {
+        "type": "string",
+        "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)(:[0-5]\\d)?$",
+        "example": "08:50"
+      },
+      "DayOfWeek": {
+        "type": "string",
+        "enum": ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"],
+        "example": "Rabu"
+      },
+      "RoutineCategory": {
+        "type": "string",
+        "enum": ["Kuliah", "Praktikum", "Lainnya"],
+        "example": "Kuliah"
+      },
+      "TaskCategory": {
+        "type": "string",
+        "enum": ["Tugas Kampus", "Belajar Mandiri", "Lari", "Hiburan Pribadi"],
+        "example": "Tugas Kampus"
+      },
+      "TaskStatus": {
+        "type": "string",
+        "enum": ["Belum Selesai", "Selesai", "Terlambat", "Tidak Mengumpulkan"],
+        "example": "Belum Selesai"
+      },
+      "GoalUnit": {
+        "type": "string",
+        "enum": ["task", "menit", "jam"],
+        "example": "task"
+      },
+      "TrendStatus": {
+        "type": "string",
+        "enum": ["UP", "DOWN", "STABLE"],
+        "example": "UP"
+      },
+      "MessageResponse": {
+        "type": "object",
+        "required": ["success", "message"],
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string" }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["success", "message"],
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "message": { "type": "string" }
+        }
+      },
+      "TokenPair": {
+        "type": "object",
+        "required": ["accessToken", "refreshToken"],
+        "properties": {
+          "accessToken": { "type": "string", "example": "<accessToken>" },
+          "refreshToken": { "type": "string", "example": "<refreshToken>" }
+        }
+      },
+      "User": {
+        "type": "object",
+        "required": ["id", "nickname", "email", "wake_time", "sleep_time", "productive_start", "productive_end"],
+        "properties": {
+          "id": { "type": "integer", "example": 1 },
+          "nickname": { "type": "string", "example": "BatmanMabur" },
+          "email": { "type": "string", "format": "email", "example": "qimsss@gmail.com" },
+          "wake_time": { "type": "string", "example": "05:00:00" },
+          "sleep_time": { "type": "string", "example": "22:00:00" },
+          "productive_start": { "type": "string", "example": "06:00:00" },
+          "productive_end": { "type": "string", "example": "21:59:00" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "AuthSuccessResponse": {
+        "type": "object",
+        "required": ["success", "message", "data"],
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Login berhasil." },
+          "data": {
+            "type": "object",
+            "required": ["user", "accessToken", "refreshToken"],
+            "properties": {
+              "user": { "$ref": "#/components/schemas/User" },
+              "accessToken": { "type": "string", "example": "<accessToken>" },
+              "refreshToken": { "type": "string", "example": "<refreshToken>" }
+            }
+          }
+        }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "required": ["nickname", "email", "password"],
+        "properties": {
+          "nickname": { "type": "string", "minLength": 2, "maxLength": 50, "example": "Rasyid" },
+          "email": { "type": "string", "format": "email", "example": "mahasiswa@example.com" },
+          "password": { "type": "string", "minLength": 6, "example": "Rahasia123" },
+          "wake_time": { "$ref": "#/components/schemas/TimeString" },
+          "sleep_time": { "$ref": "#/components/schemas/TimeString" },
+          "productive_start": { "$ref": "#/components/schemas/TimeString" },
+          "productive_end": { "$ref": "#/components/schemas/TimeString" }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": ["identifier", "password"],
+        "properties": {
+          "identifier": { "type": "string", "description": "Nickname atau email", "example": "BatmanMabur" },
+          "password": { "type": "string", "example": "Rahasia123" }
+        }
+      },
+      "UpdateProfileRequest": {
+        "type": "object",
+        "properties": {
+          "nickname": { "type": "string", "minLength": 2, "maxLength": 50 },
+          "wake_time": { "$ref": "#/components/schemas/TimeString" },
+          "sleep_time": { "$ref": "#/components/schemas/TimeString" },
+          "productive_start": { "$ref": "#/components/schemas/TimeString" },
+          "productive_end": { "$ref": "#/components/schemas/TimeString" },
+          "current_password": { "type": "string" },
+          "new_password": { "type": "string", "minLength": 6 }
+        }
+      },
+      "Routine": {
+        "type": "object",
+        "required": ["id", "user_id", "title", "category", "day_of_week", "start_time", "end_time"],
+        "properties": {
+          "id": { "type": "integer", "example": 6 },
+          "user_id": { "type": "integer", "example": 1 },
+          "title": { "type": "string", "maxLength": 100, "example": "Pengembangan Web Service" },
+          "category": { "$ref": "#/components/schemas/RoutineCategory" },
+          "day_of_week": { "$ref": "#/components/schemas/DayOfWeek" },
+          "start_time": { "type": "string", "example": "08:50:00" },
+          "end_time": { "type": "string", "example": "11:30:00" },
+          "location": { "type": "string", "maxLength": 100, "nullable": true, "example": "F6.101" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "RoutineCreateRequest": {
+        "type": "object",
+        "required": ["title", "category", "day_of_week", "start_time", "end_time"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 100, "example": "Pengembangan Web Service" },
+          "category": { "$ref": "#/components/schemas/RoutineCategory" },
+          "day_of_week": { "$ref": "#/components/schemas/DayOfWeek" },
+          "start_time": { "type": "string", "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)(:[0-5]\\d)?$", "example": "08:50" },
+          "end_time": { "type": "string", "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)(:[0-5]\\d)?$", "example": "11:30" },
+          "location": { "type": "string", "maxLength": 100, "nullable": true, "example": "F6.101" }
+        }
+      },
+      "RoutineUpdateRequest": {
+        "type": "object",
+        "minProperties": 1,
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "category": { "$ref": "#/components/schemas/RoutineCategory" },
+          "day_of_week": { "$ref": "#/components/schemas/DayOfWeek" },
+          "start_time": { "$ref": "#/components/schemas/TimeString" },
+          "end_time": { "$ref": "#/components/schemas/TimeString" },
+          "location": { "type": "string", "maxLength": 100, "nullable": true }
+        }
+      },
+      "RoutineResponse": {
+        "type": "object",
+        "required": ["success", "message", "data"],
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Jadwal rutin berhasil ditambahkan." },
+          "data": { "$ref": "#/components/schemas/Routine" }
+        }
+      },
+      "Task": {
+        "type": "object",
+        "required": ["id", "user_id", "title", "category", "scheduled_date", "start_time", "end_time", "status", "is_ai_recommended"],
+        "properties": {
+          "id": { "type": "integer", "example": 10 },
+          "user_id": { "type": "integer", "example": 1 },
+          "goal_id": { "type": "integer", "nullable": true, "example": 4 },
+          "title": { "type": "string", "maxLength": 100, "example": "Finalisasi Dokumentasi Swagger PWS" },
+          "category": { "$ref": "#/components/schemas/TaskCategory" },
+          "sub_type": { "type": "string", "maxLength": 30, "nullable": true, "example": "Project Akhir" },
+          "scheduled_date": { "$ref": "#/components/schemas/DateString" },
+          "start_time": { "type": "string", "example": "09:30:00" },
+          "end_time": { "type": "string", "example": "11:30:00" },
+          "deadline": { "type": "string", "format": "date-time", "nullable": true, "example": "2026-12-30T16:59:00.000Z" },
+          "status": { "$ref": "#/components/schemas/TaskStatus" },
+          "is_submitted": { "type": "boolean", "nullable": true, "example": null },
+          "run_distance_km": { "type": "number", "nullable": true, "example": 5.8 },
+          "run_pace": { "type": "number", "nullable": true, "example": 6.2 },
+          "run_duration_minutes": { "type": "number", "nullable": true, "example": 35.96 },
+          "overtime_minutes": { "type": "integer", "nullable": true, "example": 0 },
+          "proof_photo_path": { "type": "string", "nullable": true, "example": null },
+          "is_ai_recommended": { "type": "boolean", "example": true },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "TimelineItem": {
+        "type": "object",
+        "required": ["item_type", "id", "title", "category", "start_time", "end_time"],
+        "additionalProperties": true,
+        "properties": {
+          "item_type": { "type": "string", "enum": ["routine", "task"], "example": "task" },
+          "id": { "type": "integer" },
+          "title": { "type": "string" },
+          "category": { "type": "string" },
+          "start_time": { "type": "string" },
+          "end_time": { "type": "string" }
+        }
+      },
+      "TaskCreateRequest": {
+        "type": "object",
+        "required": ["title", "category", "scheduled_date", "start_time", "end_time"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 100, "example": "Finalisasi Dokumentasi Swagger PWS" },
+          "category": { "$ref": "#/components/schemas/TaskCategory" },
+          "sub_type": { "type": "string", "maxLength": 30, "nullable": true, "example": "Project Akhir" },
+          "goal_id": { "type": "integer", "minimum": 1, "nullable": true, "example": 4 },
+          "scheduled_date": { "$ref": "#/components/schemas/DateString" },
+          "start_time": { "type": "string", "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)(:[0-5]\\d)?$", "example": "09:30" },
+          "end_time": { "type": "string", "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)(:[0-5]\\d)?$", "example": "11:30" },
+          "deadline": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Wajib diisi jika category adalah `Tugas Kampus`.",
+            "example": "2026-12-30T16:59:00.000Z"
+          },
+          "is_ai_recommended": { "type": "boolean", "example": false }
+        }
+      },
+      "TaskUpdateRequest": {
+        "type": "object",
+        "minProperties": 1,
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "category": { "$ref": "#/components/schemas/TaskCategory" },
+          "sub_type": { "type": "string", "maxLength": 30, "nullable": true },
+          "goal_id": { "type": "integer", "minimum": 1, "nullable": true },
+          "scheduled_date": { "$ref": "#/components/schemas/DateString" },
+          "start_time": { "$ref": "#/components/schemas/TimeString" },
+          "end_time": { "$ref": "#/components/schemas/TimeString" },
+          "deadline": { "type": "string", "format": "date-time", "nullable": true },
+          "status": { "$ref": "#/components/schemas/TaskStatus" },
+          "is_ai_recommended": { "type": "boolean" }
+        }
+      },
+      "CompleteTaskRequest": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["Selesai", "Terlambat", "Tidak Mengumpulkan"], "example": "Selesai" },
+          "is_submitted": { "type": "boolean", "example": true },
+          "run_distance_km": { "type": "number", "exclusiveMinimum": true, "minimum": 0, "maximum": 500, "example": 5.5 },
+          "run_pace": { "type": "number", "exclusiveMinimum": true, "minimum": 0, "maximum": 60, "example": 6.2 },
+          "overtime_minutes": { "type": "integer", "minimum": 0, "maximum": 1440, "example": 0 },
+          "actual_end_time": { "$ref": "#/components/schemas/TimeString" },
+          "proof_photo_path": { "type": "string", "nullable": true }
+        }
+      },
+      "TaskResponse": {
+        "type": "object",
+        "required": ["success", "message", "data"],
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Aktivitas Berhasil Ditambahkan" },
+          "data": { "$ref": "#/components/schemas/Task" }
+        }
+      },
+      "WeeklyGoal": {
+        "type": "object",
+        "required": ["id", "user_id", "title", "category", "target_value", "current_value", "unit", "week_start_date", "week_end_date"],
+        "properties": {
+          "id": { "type": "integer", "example": 49 },
+          "user_id": { "type": "integer", "example": 1 },
+          "title": { "type": "string", "maxLength": 100, "example": "Selesaikan Revisi Akhir & Demo PWS" },
+          "category": { "$ref": "#/components/schemas/TaskCategory" },
+          "target_value": { "type": "number", "example": 4 },
+          "current_value": { "type": "number", "example": 1 },
+          "unit": { "$ref": "#/components/schemas/GoalUnit" },
+          "week_start_date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "example": "2026-12-28" },
+          "week_end_date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "example": "2027-01-03" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "WeeklyGoalWithTasks": {
+        "allOf": [
+          { "$ref": "#/components/schemas/WeeklyGoal" },
+          {
+            "type": "object",
+            "properties": {
+              "Tasks": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/Task" }
+              }
+            }
+          }
+        ]
+      },
+      "GoalCreateRequest": {
+        "type": "object",
+        "required": ["title", "category", "target_value"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 100, "example": "Lari Konsisten 180 Menit" },
+          "category": { "$ref": "#/components/schemas/TaskCategory" },
+          "target_value": { "type": "number", "exclusiveMinimum": true, "minimum": 0, "maximum": 999999, "example": 180 },
+          "unit": { "$ref": "#/components/schemas/GoalUnit" },
+          "period": { "type": "string", "enum": ["this_week", "next_week"], "example": "this_week" },
+          "week_start_date": { "$ref": "#/components/schemas/DateString" }
+        }
+      },
+      "GoalUpdateRequest": {
+        "type": "object",
+        "minProperties": 1,
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "category": { "$ref": "#/components/schemas/TaskCategory" },
+          "target_value": { "type": "number", "exclusiveMinimum": true, "minimum": 0, "maximum": 999999 },
+          "current_value": { "type": "number", "minimum": 0, "maximum": 999999 },
+          "unit": { "$ref": "#/components/schemas/GoalUnit" },
+          "period": { "type": "string", "enum": ["this_week", "next_week"] },
+          "week_start_date": { "$ref": "#/components/schemas/DateString" }
+        }
+      },
+      "GoalResponse": {
+        "type": "object",
+        "required": ["success", "message", "data"],
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Target Mingguan Berhasil Dibuat" },
+          "data": { "$ref": "#/components/schemas/WeeklyGoal" }
+        }
+      },
+      "RecommendSlotsRequest": {
+        "type": "object",
+        "required": ["title", "category", "scheduled_date", "duration_minutes"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 100, "example": "Kerjakan Laporan WAN" },
+          "category": { "$ref": "#/components/schemas/TaskCategory" },
+          "scheduled_date": { "$ref": "#/components/schemas/DateString" },
+          "duration_minutes": { "type": "integer", "minimum": 15, "maximum": 480, "example": 90 },
+          "deadline": { "type": "string", "format": "date-time", "nullable": true, "example": "2026-12-30T16:59:00.000Z" }
+        }
+      },
+      "RescheduleRequest": {
+        "type": "object",
+        "required": ["task_id"],
+        "properties": {
+          "task_id": { "type": "integer", "minimum": 1, "example": 10 },
+          "target_date": { "$ref": "#/components/schemas/DateString" },
+          "reason": { "type": "string", "maxLength": 200, "nullable": true, "example": "Ada rapat dadakan kelompok" }
+        }
+      },
+      "FreeSlot": {
+        "type": "object",
+        "required": ["start_time", "end_time", "available_minutes"],
+        "properties": {
+          "start_time": { "type": "string", "example": "06:30:00" },
+          "end_time": { "type": "string", "example": "09:30:00" },
+          "available_minutes": { "type": "integer", "example": 180 }
+        }
+      },
+      "SlotOption": {
+        "type": "object",
+        "required": ["start_time", "end_time", "ai_reasoning"],
+        "properties": {
+          "start_time": { "type": "string", "example": "06:30:00" },
+          "end_time": { "type": "string", "example": "08:00:00" },
+          "ai_reasoning": { "type": "string", "example": "Slot pagi produktif dan masih jauh dari jadwal kuliah." }
+        }
+      },
+      "WeeklyEvaluation": {
+        "type": "object",
+        "required": ["id", "user_id", "week_start_date", "week_end_date", "completion_rate", "score_tugas", "score_belajar", "score_lari", "score_hiburan", "total_score"],
+        "properties": {
+          "id": { "type": "integer", "example": 12 },
+          "user_id": { "type": "integer", "example": 1 },
+          "week_start_date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "example": "2026-12-21" },
+          "week_end_date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "example": "2026-12-27" },
+          "completion_rate": { "type": "number", "example": 100 },
+          "score_tugas": { "type": "number", "example": 70 },
+          "score_belajar": { "type": "number", "example": 60 },
+          "score_lari": { "type": "number", "example": 237.67 },
+          "score_hiburan": { "type": "number", "example": 60 },
+          "total_score": { "type": "number", "example": 427.67 },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "WeeklyEvaluationResponse": {
+        "type": "object",
+        "required": ["success", "message", "data"],
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Evaluasi mingguan berhasil dihitung." },
+          "data": { "$ref": "#/components/schemas/WeeklyEvaluation" }
+        }
+      },
+      "MonthlyEvaluation": {
+        "type": "object",
+        "required": ["id", "user_id", "month", "year", "completion_rate", "score_tugas", "score_belajar", "score_lari", "score_hiburan", "total_score", "trend_status", "ai_feedback"],
+        "properties": {
+          "id": { "type": "integer", "example": 3 },
+          "user_id": { "type": "integer", "example": 1 },
+          "month": { "type": "integer", "minimum": 1, "maximum": 12, "example": 12 },
+          "year": { "type": "integer", "example": 2026 },
+          "completion_rate": { "type": "number", "example": 98.33 },
+          "score_tugas": { "type": "number", "example": 197 },
+          "score_belajar": { "type": "number", "example": 180 },
+          "score_lari": { "type": "number", "example": 707.79 },
+          "score_hiburan": { "type": "number", "example": 170 },
+          "total_score": { "type": "number", "example": 1254.79 },
+          "trend_status": { "$ref": "#/components/schemas/TrendStatus" },
+          "ai_feedback": { "type": "string", "example": "Kondisi Umum:\n...\n\nKekuatan Utama:\n...\n\nYang Perlu Diperbaiki:\n...\n\nSaran Konkret Bulan Depan:\n..." },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ActivitySummary": {
+        "type": "object",
+        "required": ["total", "completed", "late", "unsubmitted", "pending", "runMinutes", "overtimeMinutes"],
+        "properties": {
+          "total": { "type": "integer", "example": 72 },
+          "completed": { "type": "integer", "example": 67 },
+          "late": { "type": "integer", "example": 1 },
+          "unsubmitted": { "type": "integer", "example": 0 },
+          "pending": { "type": "integer", "example": 4 },
+          "runMinutes": { "type": "number", "example": 813.58 },
+          "overtimeMinutes": { "type": "integer", "example": 40 }
+        }
+      },
+      "CurrentMonthlyEvaluationResponse": {
+        "type": "object",
+        "required": ["success", "message", "data"],
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Evaluasi bulanan dimuat dari cache." },
+          "data": {
+            "type": "object",
+            "required": ["eligible", "from_cache", "month", "year", "evaluation", "weekly_evaluations", "activity_summary", "activities"],
+            "properties": {
+              "eligible": { "type": "boolean", "example": true },
+              "from_cache": { "type": "boolean", "example": true },
+              "used_fallback": { "type": "boolean", "example": false },
+              "month": { "type": "integer", "example": 12 },
+              "year": { "type": "integer", "example": 2026 },
+              "evaluation": {
+                "nullable": true,
+                "allOf": [{ "$ref": "#/components/schemas/MonthlyEvaluation" }]
+              },
+              "weekly_evaluations": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/WeeklyEvaluation" }
+              },
+              "history_3_months": {
+                "type": "array",
+                "maxItems": 3,
+                "items": { "$ref": "#/components/schemas/MonthlyEvaluation" }
+              },
+              "activity_summary": { "$ref": "#/components/schemas/ActivitySummary" },
+              "activities": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/Task" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
