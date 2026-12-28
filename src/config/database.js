@@ -1,5 +1,6 @@
 const { Sequelize } = require('sequelize');
 require('dotenv').config();
+const pg = require('pg');
 
 const connectionUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL;
 const useSsl =
@@ -9,6 +10,7 @@ const useSsl =
 
 const commonOptions = {
   dialect: 'postgres',
+  dialectModule: pg,
   logging: process.env.NODE_ENV === 'development' ? console.log : false,
   dialectOptions: useSsl
     ? {
@@ -34,7 +36,7 @@ const sequelize = connectionUrl
       process.env.DB_PASSWORD,
       {
         host: process.env.DB_HOST,
-        port: Number(process.env.DB_PORT) || 5432,
+        port: Number(process.env.DB_PORT),
         ...commonOptions,
       }
     );
