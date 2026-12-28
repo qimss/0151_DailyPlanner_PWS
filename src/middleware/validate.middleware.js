@@ -12,7 +12,15 @@ function validate(schema, source = 'body') {
         });
     }
 
-    req[source] = value;
+    if (source === 'query') {
+        Object.defineProperty(req, 'query', {
+            value,
+            configurable: true,
+            enumerable: true,
+        });
+    } else {
+        req[source] = value;
+    }
     next();
 };
 }
