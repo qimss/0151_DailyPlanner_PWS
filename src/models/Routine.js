@@ -47,6 +47,12 @@ const Routine = sequelize.define(
   {
     tableName: 'routines',
     timestamps: true,
+    indexes: [
+      {
+        fields: ['user_id', 'day_of_week', 'start_time'],
+        name: 'idx_routines_user_day_start',
+      },
+    ],
   }
 );
 
