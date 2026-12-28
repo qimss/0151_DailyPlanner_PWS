@@ -21,9 +21,41 @@ function formatShortTime(timeStr) {
   return String(timeStr).slice(0, 5);
 }
 
-function computeFreeSlots({ wakeTime, sleepTime, busyBlocks, durationMinutes }) {
-  const dayStart = toMinutes(wakeTime);
-  const dayEnd = toMinutes(sleepTime) > dayStart ? toMinutes(sleepTime) : 1439;
+function getNowInWIB() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const hour = Number(map.hour === '24' ? '00' : map.hour);
+  const minute = Number(map.minute);
+  const date = `${map.year}-${map.month}-${map.day}`;
+  const time = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  const roundedMinutes = Math.ceil((hour * 60 + minute) / 5) * 5;
+
+  return {
+    date,
+    time,
+    iso: `${date}T${time}:00+07:00`,
+    roundedMinutes,
+  };
+}
+
+function computeFreeSlots({ wakeTime, sleepTime, busyBlocks, durationMinutes, minStartMinutes = null }) {
+  const wakeMinutes = toMinutes(wakeTime);
+  const dayStart = minStartMinutes !== null ? Math.max(wakeMinutes, minStartMinutes) : wakeMinutes;
+  const dayEnd = toMinutes(sleepTime) > wakeMinutes ? toMinutes(sleepTime) : 1439;
+
+  if (dayStart >= dayEnd || dayEnd - dayStart < durationMinutes) {
+    return [];
+  }
 
   const sortedBusy = busyBlocks
     .map((b) => ({
@@ -204,6 +236,14 @@ async function recommendSlots(req, res, next) {
       });
     }
 
+    const nowWib = getNowInWIB();
+    if (scheduled_date < nowWib.date) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tanggal yang dipilih sudah terlewat. Pilih hari ini atau tanggal mendatang.',
+      });
+    }
+
     const busyBlocks = [
       ...routines.map((r) => ({ start_time: r.start_time, end_time: r.end_time })),
       ...tasks.map((t) => ({ start_time: t.start_time, end_time: t.end_time })),
@@ -214,12 +254,16 @@ async function recommendSlots(req, res, next) {
       sleepTime: user.sleep_time,
       busyBlocks,
       durationMinutes: duration_minutes,
+      minStartMinutes: scheduled_date === nowWib.date ? nowWib.roundedMinutes : null,
     });
 
     if (freeSlots.length === 0) {
       return res.status(409).json({
         success: false,
-        message: 'Tidak ada slot waktu kosong yang cukup pada tanggal ini.',
+        message:
+          scheduled_date === nowWib.date
+            ? 'Tidak ada slot waktu kosong yang tersisa untuk hari ini.'
+            : 'Tidak ada slot waktu kosong yang cukup pada tanggal ini.',
       });
     }
 
@@ -229,6 +273,7 @@ async function recommendSlots(req, res, next) {
       category,
       scheduled_date,
       day_of_week: dayOfWeek,
+      current_time_wib: nowWib.iso,
       duration_minutes,
       deadline: deadline || null,
       active_hours: {
@@ -314,6 +359,14 @@ async function rescheduleTask(req, res, next) {
       });
     }
 
+    const nowWib = getNowInWIB();
+    if (nextDate < nowWib.date) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tanggal tujuan penjadwalan ulang sudah terlewat.',
+      });
+    }
+
     const busyBlocks = [
       ...routines.map((r) => ({ start_time: r.start_time, end_time: r.end_time })),
       ...otherTasks.map((t) => ({ start_time: t.start_time, end_time: t.end_time })),
@@ -324,12 +377,16 @@ async function rescheduleTask(req, res, next) {
       sleepTime: user.sleep_time,
       busyBlocks,
       durationMinutes,
+      minStartMinutes: nextDate === nowWib.date ? nowWib.roundedMinutes : null,
     });
 
     if (freeSlots.length === 0) {
       return res.status(409).json({
         success: false,
-        message: 'Tidak ada slot waktu kosong yang cukup untuk penjadwalan ulang pada tanggal ini.',
+        message:
+          nextDate === nowWib.date
+            ? 'Tidak ada slot waktu kosong yang tersisa untuk hari ini.'
+            : 'Tidak ada slot waktu kosong yang cukup untuk penjadwalan ulang pada tanggal ini.',
       });
     }
 
@@ -337,6 +394,7 @@ async function rescheduleTask(req, res, next) {
       title: task.title,
       category: task.category,
       status: task.status,
+      current_time_wib: nowWib.iso,
       previous_schedule: {
         date: task.scheduled_date,
         start_time: formatShortTime(task.start_time),
