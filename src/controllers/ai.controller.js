@@ -21,8 +21,7 @@ function formatShortTime(timeStr) {
   return String(timeStr).slice(0, 5);
 }
 
-function getNowInWIB() {
-  const now = new Date();
+function toWIBDateAndMinutes(dateObj) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Jakarta',
     year: 'numeric',
@@ -31,14 +30,30 @@ function getNowInWIB() {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).formatToParts(now);
+  }).formatToParts(dateObj);
 
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   const hour = Number(map.hour === '24' ? '00' : map.hour);
   const minute = Number(map.minute);
-  const date = `${map.year}-${map.month}-${map.day}`;
+  return {
+    date: `${map.year}-${map.month}-${map.day}`,
+    minutes: hour * 60 + minute,
+  };
+}
+
+function addDaysToDate(dateStr, days) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function getNowInWIB() {
+  const now = new Date();
+  const { date, minutes } = toWIBDateAndMinutes(now);
+  const hour = Math.floor(minutes / 60);
+  const minute = minutes % 60;
   const time = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-  const roundedMinutes = Math.ceil((hour * 60 + minute) / 5) * 5;
+  const roundedMinutes = Math.ceil(minutes / 5) * 5;
 
   return {
     date,
@@ -48,10 +63,18 @@ function getNowInWIB() {
   };
 }
 
-function computeFreeSlots({ wakeTime, sleepTime, busyBlocks, durationMinutes, minStartMinutes = null }) {
+function computeFreeSlots({
+  wakeTime,
+  sleepTime,
+  busyBlocks,
+  durationMinutes,
+  minStartMinutes = null,
+  maxEndMinutes = null,
+}) {
   const wakeMinutes = toMinutes(wakeTime);
+  const sleepMinutes = toMinutes(sleepTime) > wakeMinutes ? toMinutes(sleepTime) : 1439;
   const dayStart = minStartMinutes !== null ? Math.max(wakeMinutes, minStartMinutes) : wakeMinutes;
-  const dayEnd = toMinutes(sleepTime) > wakeMinutes ? toMinutes(sleepTime) : 1439;
+  const dayEnd = maxEndMinutes !== null ? Math.min(sleepMinutes, maxEndMinutes) : sleepMinutes;
 
   if (dayStart >= dayEnd || dayEnd - dayStart < durationMinutes) {
     return [];
@@ -215,16 +238,50 @@ async function getAiTasks(req, res, next) {
 async function recommendSlots(req, res, next) {
   try {
     const { title, category, scheduled_date, duration_minutes, deadline } = req.body;
-    const dayOfWeek = getDayNameFromDate(scheduled_date);
+    const nowWib = getNowInWIB();
 
-    const [user, routines, tasks] = await Promise.all([
+    if (scheduled_date < nowWib.date) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tanggal yang dipilih sudah terlewat. Pilih hari ini atau tanggal mendatang.',
+      });
+    }
+
+    let deadlineWib = null;
+    if (deadline) {
+      const deadlineDate = new Date(deadline);
+      if (!Number.isNaN(deadlineDate.getTime())) {
+        deadlineWib = toWIBDateAndMinutes(deadlineDate);
+        if (
+          deadlineWib.date < nowWib.date ||
+          (deadlineWib.date === nowWib.date && deadlineWib.minutes <= nowWib.roundedMinutes)
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: 'Deadline sudah terlewat. Pilih deadline di waktu mendatang.',
+          });
+        }
+      }
+    }
+
+    const MAX_SCAN_DAYS = 14;
+    let searchEndDate = scheduled_date;
+    if (deadlineWib && deadlineWib.date >= scheduled_date) {
+      const cappedEnd = addDaysToDate(scheduled_date, MAX_SCAN_DAYS - 1);
+      searchEndDate = deadlineWib.date <= cappedEnd ? deadlineWib.date : cappedEnd;
+    }
+
+    const [user, allRoutines, allTasks] = await Promise.all([
       User.findByPk(req.user.id),
       Routine.findAll({
-        where: { user_id: req.user.id, day_of_week: dayOfWeek },
+        where: { user_id: req.user.id },
         order: [['start_time', 'ASC']],
       }),
       Task.findAll({
-        where: { user_id: req.user.id, scheduled_date },
+        where: {
+          user_id: req.user.id,
+          scheduled_date: { [Op.between]: [scheduled_date, searchEndDate] },
+        },
         order: [['start_time', 'ASC']],
       }),
     ]);
@@ -236,32 +293,43 @@ async function recommendSlots(req, res, next) {
       });
     }
 
-    const nowWib = getNowInWIB();
-    if (scheduled_date < nowWib.date) {
-      return res.status(400).json({
-        success: false,
-        message: 'Tanggal yang dipilih sudah terlewat. Pilih hari ini atau tanggal mendatang.',
+    let selectedDate = scheduled_date;
+    let selectedDayOfWeek = getDayNameFromDate(scheduled_date);
+    let freeSlots = [];
+
+    for (let cursorDate = scheduled_date; cursorDate <= searchEndDate; cursorDate = addDaysToDate(cursorDate, 1)) {
+      const dayOfWeek = getDayNameFromDate(cursorDate);
+      const dayRoutines = allRoutines.filter((r) => r.day_of_week === dayOfWeek);
+      const dayTasks = allTasks.filter((t) => t.scheduled_date === cursorDate);
+
+      const busyBlocks = [
+        ...dayRoutines.map((r) => ({ start_time: r.start_time, end_time: r.end_time })),
+        ...dayTasks.map((t) => ({ start_time: t.start_time, end_time: t.end_time })),
+      ];
+
+      const slots = computeFreeSlots({
+        wakeTime: user.wake_time,
+        sleepTime: user.sleep_time,
+        busyBlocks,
+        durationMinutes: duration_minutes,
+        minStartMinutes: cursorDate === nowWib.date ? nowWib.roundedMinutes : null,
+        maxEndMinutes: deadlineWib && cursorDate === deadlineWib.date ? deadlineWib.minutes : null,
       });
+
+      if (slots.length > 0) {
+        selectedDate = cursorDate;
+        selectedDayOfWeek = dayOfWeek;
+        freeSlots = slots;
+        break;
+      }
     }
-
-    const busyBlocks = [
-      ...routines.map((r) => ({ start_time: r.start_time, end_time: r.end_time })),
-      ...tasks.map((t) => ({ start_time: t.start_time, end_time: t.end_time })),
-    ];
-
-    const freeSlots = computeFreeSlots({
-      wakeTime: user.wake_time,
-      sleepTime: user.sleep_time,
-      busyBlocks,
-      durationMinutes: duration_minutes,
-      minStartMinutes: scheduled_date === nowWib.date ? nowWib.roundedMinutes : null,
-    });
 
     if (freeSlots.length === 0) {
       return res.status(409).json({
         success: false,
-        message:
-          scheduled_date === nowWib.date
+        message: deadlineWib
+          ? 'Tidak ada slot waktu kosong yang tersisa hingga sebelum deadline.'
+          : scheduled_date === nowWib.date
             ? 'Tidak ada slot waktu kosong yang tersisa untuk hari ini.'
             : 'Tidak ada slot waktu kosong yang cukup pada tanggal ini.',
       });
@@ -271,8 +339,9 @@ async function recommendSlots(req, res, next) {
     const payload = {
       title,
       category,
-      scheduled_date,
-      day_of_week: dayOfWeek,
+      scheduled_date: selectedDate,
+      requested_date: scheduled_date,
+      day_of_week: selectedDayOfWeek,
       current_time_wib: nowWib.iso,
       duration_minutes,
       deadline: deadline || null,
@@ -304,10 +373,15 @@ async function recommendSlots(req, res, next) {
         ? 'Rekomendasi slot waktu berhasil dibuat (fallback jadwal kosong).'
         : 'Rekomendasi 3 slot waktu AI berhasil dibuat.',
       data: {
-        scheduled_date,
-        day_of_week: dayOfWeek,
+        scheduled_date: selectedDate,
+        requested_date: scheduled_date,
+        day_of_week: selectedDayOfWeek,
         duration_minutes,
         used_fallback: usedFallback,
+        searched_range: {
+          from: scheduled_date,
+          to: searchEndDate,
+        },
         options,
         free_slots: freeSlots,
       },
