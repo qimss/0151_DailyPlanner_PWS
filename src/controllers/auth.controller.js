@@ -271,6 +271,7 @@ async function updateProfile(req, res) {
       productive_end,
       current_password,
       new_password,
+      refreshToken: token,
     } = req.body;
 
     const nextSchedule = {
@@ -287,6 +288,7 @@ async function updateProfile(req, res) {
       });
     }
 
+    let passwordChanged = false;
     if (new_password) {
       const isMatch = await bcrypt.compare(current_password, user.password_hash);
       if (!isMatch) {
@@ -296,6 +298,7 @@ async function updateProfile(req, res) {
         });
       }
       user.password_hash = await bcrypt.hash(new_password, 10);
+      passwordChanged = true;
     }
 
     if (nickname !== undefined) user.nickname = nickname;
@@ -306,11 +309,28 @@ async function updateProfile(req, res) {
 
     await user.save();
 
+    if (passwordChanged) {
+      await revokeToken(req.accessToken);
+      if (token) {
+        try {
+          const decoded = verifyRefreshToken(token);
+          if (decoded.id === req.user.id) {
+            await revokeToken(token);
+          }
+        } catch {
+          // Abaikan refresh token tidak valid atau kedaluwarsa
+        }
+      }
+    }
+
     return res.json({
       success: true,
-      message: 'Profil berhasil diperbarui.',
+      message: passwordChanged
+        ? 'Password berhasil diperbarui. Silakan login ulang.'
+        : 'Profil berhasil diperbarui.',
       data: user.toSafeJSON(),
     });
+    
   } catch (error) {
     console.error('updateProfile error:', error);
     return res.status(500).json({

@@ -109,6 +109,7 @@ const updateProfileSchema = Joi.object({
   new_password: Joi.string().min(6).optional().messages({
     'string.min': 'Password baru minimal 6 karakter.',
   }),
+  refreshToken: Joi.string().trim().optional(),
 })
   .min(1)
   .with('new_password', 'current_password')

@@ -38,6 +38,7 @@ async function chat(req, res, next) {
 
     const normalized = messages
       .filter((m) => m && typeof m.content === 'string' && m.content.trim().length > 0)
+      .slice(-20)
       .map((m) => ({
         role: m.role === 'assistant' ? 'assistant' : 'user',
         content: m.content.trim().slice(0, 2000),

@@ -7,22 +7,45 @@ const chatbotRoutes = require('../chatbot/chatbot.routes');
 
 const rootApp = express();
 
-rootApp.use(cors());
-rootApp.use(express.json());
+rootApp.disable('x-powered-by');
+app.disable('x-powered-by');
+rootApp.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
 
-// Redirect root langsung ke UI Chatbot (khusus PWS)
+rootApp.use(cors());
+
 rootApp.get('/', (req, res) => {
   res.redirect('/chatbot');
 });
 
-// UI statis Chatbot (terpisah dari src/)
 rootApp.use('/chatbot', express.static(path.join(__dirname, '../chatbot/public')));
 
-// API Chatbot berbasis konteks DB (terpisah dari src/)
-rootApp.use('/api/chatbot', chatbotRoutes);
+rootApp.use('/api/chatbot', express.json(), chatbotRoutes);
 
-// Seluruh endpoint REST API & Swagger UI dari src/
 rootApp.use(app);
+
+rootApp.use((err, req, res, next) => {
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({
+      success: false,
+      message: 'Format JSON tidak valid.',
+    });
+  }
+  console.error('Unhandled error:', err);
+  const status = err.status || 500;
+  const message =
+    status >= 500 && process.env.NODE_ENV === 'production'
+      ? 'Terjadi kesalahan internal server.'
+      : err.message || 'Terjadi kesalahan internal server.';
+  return res.status(status).json({
+    success: false,
+    message,
+  });
+});
 
 let syncPromise = null;
 

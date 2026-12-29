@@ -43,10 +43,21 @@ app.use((req, res) => {
 });
 
 app.use((err, req, res, next) => {
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({
+      success: false,
+      message: 'Format JSON tidak valid.',
+    });
+  }
   console.error('Unhandled error:', err);
-  res.status(err.status || 500).json({
+  const status = err.status || 500;
+  const message =
+    status >= 500 && process.env.NODE_ENV === 'production'
+      ? 'Terjadi kesalahan internal server.'
+      : err.message || 'Terjadi kesalahan internal server.';
+  return res.status(status).json({
     success: false,
-    message: err.message || 'Terjadi kesalahan internal server.',
+    message,
   });
 });
 

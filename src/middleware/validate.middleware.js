@@ -1,6 +1,6 @@
 function validate(schema, source = 'body') {
     return (req, res, next) => {
-    const { error, value } = schema.validate(req[source], {
+    const { error, value } = schema.validate(req[source] ?? {}, {
         abortEarly: false,
         stripUnknown: true,
     });

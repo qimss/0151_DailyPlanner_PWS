@@ -147,7 +147,7 @@ async function generateMonthlyEvaluation(recapData) {
         },
       },
     }),
-    10000
+    30000
   );
 
   const rawText = (response && response.text ? response.text : '').trim();
