@@ -147,6 +147,7 @@
       "post": {
         "tags": ["Auth"],
         "summary": "Registrasi akun baru",
+        "description": "Aturan jam harian: `wake_time <= productive_start < productive_end <= sleep_time` (dicek terhadap nilai default bila sebagian field tidak dikirim).",
         "operationId": "registerUser",
         "requestBody": {
           "required": true,
@@ -328,7 +329,7 @@
       "put": {
         "tags": ["Auth"],
         "summary": "Perbarui profil atau password",
-        "description": "Jika `new_password` dikirim, `current_password` wajib disertakan. Bila `productive_start` dan `productive_end` dikirim bersama, jam selesai produktif harus lebih besar dari jam mulai.",
+        "description": "Jika `new_password` dikirim, `current_password` wajib disertakan. Aturan jam harian (dicek terhadap gabungan nilai lama & baru): `wake_time <= productive_start < productive_end <= sleep_time`.",
         "operationId": "updateProfile",
         "security": [{ "bearerAuth": [] }],
         "requestBody": {

@@ -7,6 +7,10 @@ const {
   revokeRefreshToken,
   isRefreshTokenRevoked,
 } = require('../utils/jwt');
+const {
+  DEFAULT_DAILY_SCHEDULE,
+  validateDailySchedule,
+} = require('../validators/auth.validators');
 
 async function checkEmail(req, res) {
   try {
@@ -37,6 +41,19 @@ async function register(req, res) {
       productive_end,
     } = req.body;
     const email = String(req.body.email || '').trim().toLowerCase();
+
+    const scheduleError = validateDailySchedule({
+      wake_time: wake_time ?? DEFAULT_DAILY_SCHEDULE.wake_time,
+      sleep_time: sleep_time ?? DEFAULT_DAILY_SCHEDULE.sleep_time,
+      productive_start: productive_start ?? DEFAULT_DAILY_SCHEDULE.productive_start,
+      productive_end: productive_end ?? DEFAULT_DAILY_SCHEDULE.productive_end,
+    });
+    if (scheduleError) {
+      return res.status(400).json({
+        success: false,
+        message: scheduleError,
+      });
+    }
 
     const existing = await User.findOne({ where: { email } });
     if (existing) {
@@ -230,6 +247,20 @@ async function updateProfile(req, res) {
       current_password,
       new_password,
     } = req.body;
+
+    const nextSchedule = {
+      wake_time: wake_time ?? user.wake_time,
+      sleep_time: sleep_time ?? user.sleep_time,
+      productive_start: productive_start ?? user.productive_start,
+      productive_end: productive_end ?? user.productive_end,
+    };
+    const scheduleError = validateDailySchedule(nextSchedule);
+    if (scheduleError) {
+      return res.status(400).json({
+        success: false,
+        message: scheduleError,
+      });
+    }
 
     if (new_password) {
       const isMatch = await bcrypt.compare(current_password, user.password_hash);

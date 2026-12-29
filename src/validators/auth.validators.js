@@ -19,6 +19,34 @@ const checkEmailSchema = Joi.object({
   }),
 });
 
+const DEFAULT_DAILY_SCHEDULE = {
+  wake_time: '06:00:00',
+  sleep_time: '22:00:00',
+  productive_start: '06:59:00',
+  productive_end: '21:59:00',
+};
+
+function validateDailySchedule({ wake_time, sleep_time, productive_start, productive_end }) {
+  if (wake_time && sleep_time && toSeconds(sleep_time) <= toSeconds(wake_time)) {
+    return 'Jam tidur harus lebih besar dari jam bangun.';
+  }
+  if (productive_start && productive_end && toSeconds(productive_end) <= toSeconds(productive_start)) {
+    return 'Jam selesai produktif harus lebih besar dari jam mulai produktif.';
+  }
+  if (wake_time && productive_start && toSeconds(productive_start) < toSeconds(wake_time)) {
+    return 'Jam mulai produktif tidak boleh lebih awal dari jam bangun.';
+  }
+  if (sleep_time && productive_end && toSeconds(productive_end) > toSeconds(sleep_time)) {
+    return 'Jam selesai produktif tidak boleh melewati jam tidur.';
+  }
+  return null;
+}
+
+function validateScheduleInSchema(value, helpers) {
+  const scheduleError = validateDailySchedule(value);
+  return scheduleError ? helpers.message(scheduleError) : value;
+}
+
 const registerSchema = Joi.object({
   nickname: Joi.string().trim().min(2).max(50).required().messages({
     'string.min': 'Nickname minimal 2 karakter.',
@@ -40,7 +68,7 @@ const registerSchema = Joi.object({
   sleep_time: timeSchema.optional(),
   productive_start: timeSchema.optional(),
   productive_end: timeSchema.optional(),
-});
+}).custom(validateScheduleInSchema);
 
 const loginSchema = Joi.object({
   identifier: Joi.string().trim().required().messages({
@@ -79,16 +107,7 @@ const updateProfileSchema = Joi.object({
   }),
 })
   .with('new_password', 'current_password')
-  .custom((value, helpers) => {
-    if (
-      value.productive_start &&
-      value.productive_end &&
-      toSeconds(value.productive_end) <= toSeconds(value.productive_start)
-    ) {
-      return helpers.message('Jam selesai produktif harus lebih besar dari jam mulai produktif.');
-    }
-    return value;
-  })
+  .custom(validateScheduleInSchema)
   .messages({
     'object.with': 'Password lama wajib diisi untuk mengubah password.',
   });
@@ -102,6 +121,8 @@ const deleteAccountSchema = Joi.object({
 });
 
 module.exports = {
+  DEFAULT_DAILY_SCHEDULE,
+  validateDailySchedule,
   checkEmailSchema,
   registerSchema,
   loginSchema,
