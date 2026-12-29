@@ -20,7 +20,11 @@ const weeklyQuerySchema = Joi.object({
   week_start: weekStartField.optional(),
   month: monthField.optional(),
   year: yearField.optional(),
-});
+})
+  .and('month', 'year')
+  .messages({
+    'object.and': 'Parameter month dan year harus dikirim bersamaan.',
+  });
 
 const calculateWeeklySchema = Joi.object({
   week_start: weekStartField.optional(),

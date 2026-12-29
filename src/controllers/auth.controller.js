@@ -189,7 +189,24 @@ async function refreshToken(req, res) {
 
 async function logout(req, res) {
   try {
-    const { refreshToken: token } = req.body || {};
+    const { refreshToken: token } = req.body;
+
+    try {
+      verifyRefreshToken(token);
+    } catch {
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh token tidak valid atau kedaluwarsa.',
+      });
+    }
+
+    if (await isRefreshTokenRevoked(token)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh token sudah dicabut.',
+      });
+    }
+
     await revokeRefreshToken(token);
 
     return res.json({
@@ -312,6 +329,23 @@ async function deleteAccount(req, res) {
       return res.status(401).json({
         success: false,
         message: 'Password tidak sesuai.',
+      });
+    }
+
+    let decoded;
+    try {
+      decoded = verifyRefreshToken(token);
+    } catch {
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh token tidak valid atau kedaluwarsa.',
+      });
+    }
+
+    if (decoded.id !== req.user.id) {
+      return res.status(403).json({
+        success: false,
+        message: 'Refresh token tidak cocok dengan akun yang sedang aktif.',
       });
     }
 

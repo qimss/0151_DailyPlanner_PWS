@@ -271,16 +271,17 @@
       "post": {
         "tags": ["Auth"],
         "summary": "Logout dan cabut refresh token",
-        "description": "Efek samping: bila `refreshToken` dikirim, hash token disimpan ke `revoked_tokens` dan token expired otomatis dibersihkan.",
+        "description": "Wajib mengirim `refreshToken` yang valid (bukan access token dan belum dicabut). Efek samping: hash token disimpan ke `revoked_tokens` dan token expired otomatis dibersihkan.",
         "operationId": "logoutUser",
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["refreshToken"],
                 "properties": {
-                  "refreshToken": { "type": "string", "nullable": true, "example": "<refreshToken>" }
+                  "refreshToken": { "type": "string", "example": "<refreshToken>" }
                 }
               }
             }
@@ -296,7 +297,19 @@
               }
             }
           },
-          "400": { "$ref": "#/components/responses/BadRequest" }
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": {
+            "description": "Refresh token tidak valid, kedaluwarsa, atau sudah dicabut",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "examples": {
+                  "invalid": { "value": { "success": false, "message": "Refresh token tidak valid atau kedaluwarsa." } },
+                  "revoked": { "value": { "success": false, "message": "Refresh token sudah dicabut." } }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -375,7 +388,7 @@
       "delete": {
         "tags": ["Auth"],
         "summary": "Hapus akun pengguna secara permanen",
-        "description": "Efek samping: mencabut `refreshToken` (jika dikirim) dan menghapus akun beserta data terkait (`CASCADE` pada `routines`, `tasks`, `weekly_goals`, `weekly_evaluations`, `monthly_evaluations`).",
+        "description": "Wajib mengirim `password` dan `refreshToken` milik akun yang sama. Efek samping: mencabut `refreshToken` ke `revoked_tokens` dan menghapus akun beserta data terkait (`CASCADE` pada `routines`, `tasks`, `weekly_goals`, `weekly_evaluations`, `monthly_evaluations`).",
         "operationId": "deleteAccount",
         "security": [{ "bearerAuth": [] }],
         "requestBody": {
@@ -384,7 +397,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["password"],
+                "required": ["password", "refreshToken"],
                 "properties": {
                   "password": { "type": "string", "example": "<currentPassword>" },
                   "refreshToken": { "type": "string", "example": "<refreshToken>" }
@@ -1185,7 +1198,7 @@
       "get": {
         "tags": ["Evaluations"],
         "summary": "Ambil daftar evaluasi mingguan",
-        "description": "Terurut `week_start_date DESC`. Filter `month` dan `year` hanya diterapkan bila keduanya dikirim bersamaan.",
+        "description": "Terurut `week_start_date DESC`. Parameter `month` dan `year` wajib dikirim bersamaan (mengirim salah satu saja mengembalikan `400`).",
         "operationId": "listWeeklyEvaluations",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
@@ -1591,6 +1604,7 @@
       },
       "UpdateProfileRequest": {
         "type": "object",
+        "minProperties": 1,
         "properties": {
           "nickname": { "type": "string", "minLength": 2, "maxLength": 50 },
           "wake_time": { "$ref": "#/components/schemas/TimeString" },

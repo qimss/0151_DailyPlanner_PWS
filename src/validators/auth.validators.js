@@ -81,15 +81,17 @@ const loginSchema = Joi.object({
   }),
 });
 
+const refreshTokenField = Joi.string().trim().required().messages({
+  'any.required': 'Refresh token wajib dikirim.',
+  'string.empty': 'Refresh token wajib dikirim.',
+});
+
 const refreshSchema = Joi.object({
-  refreshToken: Joi.string().required().messages({
-    'any.required': 'Refresh token wajib dikirim.',
-    'string.empty': 'Refresh token wajib dikirim.',
-  }),
+  refreshToken: refreshTokenField,
 });
 
 const logoutSchema = Joi.object({
-  refreshToken: Joi.string().allow('', null).optional(),
+  refreshToken: refreshTokenField,
 });
 
 const updateProfileSchema = Joi.object({
@@ -101,14 +103,18 @@ const updateProfileSchema = Joi.object({
   sleep_time: timeSchema.optional(),
   productive_start: timeSchema.optional(),
   productive_end: timeSchema.optional(),
-  current_password: Joi.string().optional(),
+  current_password: Joi.string().min(1).optional().messages({
+    'string.empty': 'Password lama tidak boleh kosong.',
+  }),
   new_password: Joi.string().min(6).optional().messages({
     'string.min': 'Password baru minimal 6 karakter.',
   }),
 })
+  .min(1)
   .with('new_password', 'current_password')
   .custom(validateScheduleInSchema)
   .messages({
+    'object.min': 'Minimal satu data harus dikirim untuk diperbarui.',
     'object.with': 'Password lama wajib diisi untuk mengubah password.',
   });
 
@@ -117,7 +123,7 @@ const deleteAccountSchema = Joi.object({
     'any.required': 'Verifikasi password wajib diisi untuk menghapus akun.',
     'string.empty': 'Verifikasi password wajib diisi untuk menghapus akun.',
   }),
-  refreshToken: Joi.string().optional(),
+  refreshToken: refreshTokenField,
 });
 
 module.exports = {
