@@ -4,8 +4,8 @@ const { User } = require('../models');
 const {
   generateTokens,
   verifyRefreshToken,
-  revokeRefreshToken,
-  isRefreshTokenRevoked,
+  revokeToken,
+  isTokenRevoked,
 } = require('../utils/jwt');
 const {
   DEFAULT_DAILY_SCHEDULE,
@@ -144,7 +144,7 @@ async function refreshToken(req, res) {
   try {
     const { refreshToken: token } = req.body;
 
-    if (await isRefreshTokenRevoked(token)) {
+    if (await isTokenRevoked(token)) {
       return res.status(401).json({
         success: false,
         message: 'Refresh token sudah dicabut. Silakan login ulang.',
@@ -169,8 +169,7 @@ async function refreshToken(req, res) {
       });
     }
 
-    // Rotate refresh token
-    await revokeRefreshToken(token);
+    await revokeToken(token);
     const tokens = generateTokens(user);
 
     return res.json({
@@ -191,8 +190,9 @@ async function logout(req, res) {
   try {
     const { refreshToken: token } = req.body;
 
+    let decoded;
     try {
-      verifyRefreshToken(token);
+      decoded = verifyRefreshToken(token);
     } catch {
       return res.status(401).json({
         success: false,
@@ -200,14 +200,22 @@ async function logout(req, res) {
       });
     }
 
-    if (await isRefreshTokenRevoked(token)) {
+    if (decoded.id !== req.user.id) {
+      return res.status(403).json({
+        success: false,
+        message: 'Refresh token tidak cocok dengan akun yang sedang aktif.',
+      });
+    }
+
+    if (await isTokenRevoked(token)) {
       return res.status(401).json({
         success: false,
         message: 'Refresh token sudah dicabut.',
       });
     }
 
-    await revokeRefreshToken(token);
+    await revokeToken(req.accessToken);
+    await revokeToken(token);
 
     return res.json({
       success: true,
@@ -349,7 +357,8 @@ async function deleteAccount(req, res) {
       });
     }
 
-    await revokeRefreshToken(token);
+    await revokeToken(req.accessToken);
+    await revokeToken(token);
     await user.destroy();
 
     return res.json({

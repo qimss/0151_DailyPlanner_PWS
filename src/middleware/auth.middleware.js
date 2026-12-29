@@ -1,6 +1,6 @@
-const { verifyAccessToken } = require('../utils/jwt');
+const { verifyAccessToken, isTokenRevoked } = require('../utils/jwt');
 
-function authenticateToken(req, res, next) {
+async function authenticateToken(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({
@@ -10,10 +10,9 @@ function authenticateToken(req, res, next) {
   }
 
   const token = authHeader.split(' ')[1];
+  let decoded;
   try {
-    const decoded = verifyAccessToken(token);
-    req.user = { id: decoded.id, email: decoded.email };
-    return next();
+    decoded = verifyAccessToken(token);
   } catch (error) {
     const message =
       error.name === 'TokenExpiredError'
@@ -24,6 +23,21 @@ function authenticateToken(req, res, next) {
       message,
     });
   }
+
+  try {
+    if (await isTokenRevoked(token)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Access token sudah dicabut. Silakan login ulang.',
+      });
+    }
+  } catch (error) {
+    return next(error);
+  }
+
+  req.user = { id: decoded.id, email: decoded.email };
+  req.accessToken = token;
+  return next();
 }
 
 module.exports = authenticateToken;

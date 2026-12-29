@@ -29,9 +29,9 @@ router.get('/check-email', validate(checkEmailSchema, 'query'), checkEmail);
 router.post('/register', validate(registerSchema), register);
 router.post('/login', validate(loginSchema), login);
 router.post('/refresh', validate(refreshSchema), refreshToken);
-router.post('/logout', validate(logoutSchema), logout);
 
 // Protected routes
+router.post('/logout', authenticateToken, validate(logoutSchema), logout);
 router.get('/profile', authenticateToken, getProfile);
 router.put('/profile', authenticateToken, validate(updateProfileSchema), updateProfile);
 router.delete('/account', authenticateToken, validate(deleteAccountSchema), deleteAccount);

@@ -87,6 +87,8 @@ module.exports = {
   generateTokens,
   verifyAccessToken,
   verifyRefreshToken,
+  revokeToken: revokeRefreshToken,
+  isTokenRevoked: isRefreshTokenRevoked,
   revokeRefreshToken,
   isRefreshTokenRevoked,
 };

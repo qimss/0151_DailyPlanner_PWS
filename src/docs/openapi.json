@@ -270,9 +270,10 @@
     "/api/auth/logout": {
       "post": {
         "tags": ["Auth"],
-        "summary": "Logout dan cabut refresh token",
-        "description": "Wajib mengirim `refreshToken` yang valid (bukan access token dan belum dicabut). Efek samping: hash token disimpan ke `revoked_tokens` dan token expired otomatis dibersihkan.",
+        "summary": "Logout dan cabut access token serta refresh token",
+        "description": "Wajib mengirim `Authorization: Bearer <accessToken>` yang valid dan `refreshToken` milik akun yang sama di body. Efek samping: **keduanya** disimpan hash-nya ke `revoked_tokens` sehingga langsung ditolak (`401`) di semua endpoint privat maupun `/api/auth/refresh`.",
         "operationId": "logoutUser",
+        "security": [{ "bearerAuth": [] }],
         "requestBody": {
           "required": true,
           "content": {
@@ -299,14 +300,23 @@
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
-            "description": "Refresh token tidak valid, kedaluwarsa, atau sudah dicabut",
+            "description": "Access token atau refresh token tidak valid, kedaluwarsa, atau sudah dicabut",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ErrorResponse" },
                 "examples": {
                   "invalid": { "value": { "success": false, "message": "Refresh token tidak valid atau kedaluwarsa." } },
-                  "revoked": { "value": { "success": false, "message": "Refresh token sudah dicabut." } }
+                  "revoked": { "value": { "success": false, "message": "Access token sudah dicabut. Silakan login ulang." } }
                 }
+              }
+            }
+          },
+          "403": {
+            "description": "Refresh token milik akun lain",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Refresh token tidak cocok dengan akun yang sedang aktif." }
               }
             }
           }
@@ -388,7 +398,7 @@
       "delete": {
         "tags": ["Auth"],
         "summary": "Hapus akun pengguna secara permanen",
-        "description": "Wajib mengirim `password` dan `refreshToken` milik akun yang sama. Efek samping: mencabut `refreshToken` ke `revoked_tokens` dan menghapus akun beserta data terkait (`CASCADE` pada `routines`, `tasks`, `weekly_goals`, `weekly_evaluations`, `monthly_evaluations`).",
+        "description": "Wajib mengirim `Authorization: Bearer <accessToken>`, `password`, dan `refreshToken` milik akun yang sama. Efek samping: mencabut `accessToken` dan `refreshToken` ke `revoked_tokens` dan menghapus akun beserta data terkait (`CASCADE` pada `routines`, `tasks`, `weekly_goals`, `weekly_evaluations`, `monthly_evaluations`).",
         "operationId": "deleteAccount",
         "security": [{ "bearerAuth": [] }],
         "requestBody": {
@@ -423,6 +433,15 @@
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ErrorResponse" },
                 "example": { "success": false, "message": "Password tidak sesuai." }
+              }
+            }
+          },
+          "403": {
+            "description": "Refresh token milik akun lain",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": { "success": false, "message": "Refresh token tidak cocok dengan akun yang sedang aktif." }
               }
             }
           },
