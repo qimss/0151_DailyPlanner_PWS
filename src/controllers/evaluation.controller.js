@@ -28,13 +28,20 @@ function roundTwo(value) {
   return Number(Number(value).toFixed(2));
 }
 
-function computeScoresFromTasks(tasks, entertainmentQuotaMinutes = DEFAULT_ENTERTAINMENT_QUOTA_MINUTES) {
+function computeScoresFromTasks(
+  tasks,
+  entertainmentQuotaMinutes = DEFAULT_ENTERTAINMENT_QUOTA_MINUTES,
+  runTargetMinutes = 0
+) {
   let completedAll = 0;
   let tugasCompleted = 0;
   let tugasLate = 0;
   let tugasUnsubmitted = 0;
   let belajarCompleted = 0;
+  let belajarLate = 0;
+  let belajarUnsubmitted = 0;
   let runMinutes = 0;
+  let entertainmentMinutes = 0;
   let overtimeMinutes = 0;
 
   for (const task of tasks) {
@@ -48,13 +55,18 @@ function computeScoresFromTasks(tasks, entertainmentQuotaMinutes = DEFAULT_ENTER
       else if (task.status === 'Tidak Mengumpulkan') tugasUnsubmitted += 1;
     } else if (task.category === 'Belajar Mandiri') {
       if (task.status === 'Selesai') belajarCompleted += 1;
+      else if (task.status === 'Terlambat') belajarLate += 1;
+      else if (task.status === 'Tidak Mengumpulkan') belajarUnsubmitted += 1;
     } else if (task.category === 'Lari') {
       if (task.run_duration_minutes !== null && task.run_duration_minutes !== undefined) {
         runMinutes += Number(task.run_duration_minutes);
-      } else if (task.status === 'Selesai') {
+      } else if (task.status === 'Selesai' && task.start_time && task.end_time) {
         runMinutes += Math.max(0, toMinutes(task.end_time) - toMinutes(task.start_time));
       }
     } else if (task.category === 'Hiburan Pribadi') {
+      if (task.start_time && task.end_time) {
+        entertainmentMinutes += Math.max(0, toMinutes(task.end_time) - toMinutes(task.start_time));
+      }
       overtimeMinutes += Number(task.overtime_minutes || 0);
     }
   }
@@ -65,10 +77,22 @@ function computeScoresFromTasks(tasks, entertainmentQuotaMinutes = DEFAULT_ENTER
       tugasLate * TASK_LATE_PENALTY -
       tugasUnsubmitted * TASK_UNSUBMITTED_PENALTY
   );
-  const scoreBelajar = Math.max(0, belajarCompleted * STUDY_COMPLETE_POINTS);
-  const scoreLari = Math.max(0, runMinutes);
-  const scoreHiburan = Math.max(0, entertainmentQuotaMinutes - overtimeMinutes);
-  const totalScore = scoreTugas + scoreBelajar + scoreLari + scoreHiburan;
+  const scoreBelajar = Math.max(
+    0,
+    belajarCompleted * STUDY_COMPLETE_POINTS -
+      belajarLate * TASK_LATE_PENALTY -
+      belajarUnsubmitted * TASK_UNSUBMITTED_PENALTY
+  );
+  // Karma Lari: potong poin sebesar kekurangan dari target mingguan (min 0)
+  const runShortfall = Math.max(0, runTargetMinutes - runMinutes);
+  const scoreLari = Math.max(0, runMinutes - runShortfall);
+  // Karma Hiburan: potong overtime per sesi + kelebihan total durasi dari kuota mingguan (min 0)
+  const weeklyExcessEntertainment = Math.max(0, entertainmentMinutes - entertainmentQuotaMinutes);
+  const scoreHiburan = Math.max(
+    0,
+    entertainmentQuotaMinutes - overtimeMinutes - weeklyExcessEntertainment
+  );
+  const totalScore = Math.max(0, scoreTugas + scoreBelajar + scoreLari + scoreHiburan);
   const completionRate = tasks.length === 0 ? 0 : (completedAll / tasks.length) * 100;
 
   return {
@@ -79,6 +103,16 @@ function computeScoresFromTasks(tasks, entertainmentQuotaMinutes = DEFAULT_ENTER
     score_hiburan: roundTwo(scoreHiburan),
     total_score: roundTwo(totalScore),
   };
+}
+
+function getRunTargetMinutes(goals) {
+  const runGoal = goals.find((g) => g.category === 'Lari');
+  if (!runGoal) return 0;
+
+  const value = Number(runGoal.target_value || 0);
+  if (runGoal.unit === 'jam') return Math.max(0, value * 60);
+  if (runGoal.unit === 'menit') return Math.max(0, value);
+  return 0;
 }
 
 function getEntertainmentQuotaMinutes(goals) {
@@ -217,7 +251,8 @@ async function calculateWeeklyEvaluation(req, res, next) {
     ]);
 
     const quotaMinutes = getEntertainmentQuotaMinutes(goals);
-    const scores = computeScoresFromTasks(tasks, quotaMinutes);
+    const runTargetMinutes = getRunTargetMinutes(goals);
+    const scores = computeScoresFromTasks(tasks, quotaMinutes, runTargetMinutes);
 
     const [evaluation, created] = await WeeklyEvaluation.findOrCreate({
       where: {

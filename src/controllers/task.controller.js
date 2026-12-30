@@ -1,6 +1,7 @@
 const { Op } = require('sequelize');
 const { Task, Routine, WeeklyGoal } = require('../models');
 const { toSeconds } = require('../validators/task.validators');
+const { resolveWeekPeriod } = require('./goal.controller');
 
 const INDONESIAN_DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 
@@ -51,13 +52,16 @@ async function findTimeCollision({ userId, scheduledDate, startTime, endTime, ex
 
 async function getTasks(req, res, next) {
   try {
-    const { date, category, status, is_ai_recommended, search } = req.query;
+    const { date, category, status, is_ai_recommended, unscheduled, goal_id, search } = req.query;
     const where = { user_id: req.user.id };
 
     if (date) where.scheduled_date = date;
     if (category) where.category = category;
     if (status) where.status = status;
     if (is_ai_recommended !== undefined) where.is_ai_recommended = is_ai_recommended;
+    if (unscheduled === true) where.scheduled_date = { [Op.is]: null };
+    else if (unscheduled === false && !date) where.scheduled_date = { [Op.ne]: null };
+    if (goal_id) where.goal_id = Number(goal_id);
     if (search) {
       where.title = { [Op.iLike]: `%${search}%` };
     }
@@ -150,15 +154,18 @@ async function getTaskById(req, res, next) {
 
 async function createTask(req, res, next) {
   try {
-    const { title, category, sub_type, goal_id, scheduled_date, deadline, is_ai_recommended } = req.body;
-    const start_time = normalizeTime(req.body.start_time);
-    const end_time = normalizeTime(req.body.end_time);
+    const { title, category, sub_type, goal_id, scheduled_date, is_ai_recommended } = req.body;
+    const hasSchedule = Boolean(scheduled_date && req.body.start_time && req.body.end_time);
+    const start_time = hasSchedule ? normalizeTime(req.body.start_time) : null;
+    const end_time = hasSchedule ? normalizeTime(req.body.end_time) : null;
+    let deadline = req.body.deadline ?? null;
 
+    let linkedGoal = null;
     if (goal_id) {
-      const goal = await WeeklyGoal.findOne({
+      linkedGoal = await WeeklyGoal.findOne({
         where: { id: goal_id, user_id: req.user.id },
       });
-      if (!goal) {
+      if (!linkedGoal) {
         return res.status(404).json({
           success: false,
           message: 'Target mingguan tidak ditemukan.',
@@ -166,18 +173,27 @@ async function createTask(req, res, next) {
       }
     }
 
-    const conflict = await findTimeCollision({
-      userId: req.user.id,
-      scheduledDate: scheduled_date,
-      startTime: start_time,
-      endTime: end_time,
-    });
+    if (category === 'Belajar Mandiri' && !deadline) {
+      const weekEnd = linkedGoal
+        ? linkedGoal.week_end_date
+        : resolveWeekPeriod({ weekStartDate: scheduled_date || undefined }).week_end_date;
+      deadline = `${weekEnd}T23:59:00+07:00`;
+    }
 
-    if (conflict) {
-      return res.status(409).json({
-        success: false,
-        message: 'Waktu bertabrakan dengan jadwal yang ada',
+    if (hasSchedule) {
+      const conflict = await findTimeCollision({
+        userId: req.user.id,
+        scheduledDate: scheduled_date,
+        startTime: start_time,
+        endTime: end_time,
       });
+
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          message: 'Waktu bertabrakan dengan jadwal yang ada',
+        });
+      }
     }
 
     const task = await Task.create({
@@ -186,10 +202,10 @@ async function createTask(req, res, next) {
       title,
       category,
       sub_type: sub_type || null,
-      scheduled_date,
+      scheduled_date: hasSchedule ? scheduled_date : null,
       start_time,
       end_time,
-      deadline: deadline ?? null,
+      deadline,
       status: 'Belum Selesai',
       is_ai_recommended: Boolean(is_ai_recommended),
     });
@@ -226,16 +242,46 @@ async function updateTask(req, res, next) {
     }
 
     const nextCategory = req.body.category ?? task.category;
-    const nextDate = req.body.scheduled_date ?? task.scheduled_date;
-    const nextStart = req.body.start_time ? normalizeTime(req.body.start_time) : task.start_time;
-    const nextEnd = req.body.end_time ? normalizeTime(req.body.end_time) : task.end_time;
-    const nextDeadline = req.body.deadline === undefined ? task.deadline : req.body.deadline;
+    const nextDate = req.body.scheduled_date === undefined ? task.scheduled_date : req.body.scheduled_date;
+    const nextStart = req.body.start_time === undefined
+      ? task.start_time
+      : req.body.start_time
+        ? normalizeTime(req.body.start_time)
+        : null;
+    const nextEnd = req.body.end_time === undefined
+      ? task.end_time
+      : req.body.end_time
+        ? normalizeTime(req.body.end_time)
+        : null;
+    let nextDeadline = req.body.deadline === undefined ? task.deadline : req.body.deadline;
 
-    if (toSeconds(nextEnd) <= toSeconds(nextStart)) {
+    const hasAnySchedule = Boolean(nextDate || nextStart || nextEnd);
+    const hasAllSchedule = Boolean(nextDate && nextStart && nextEnd);
+    if (hasAnySchedule && !hasAllSchedule) {
+      return res.status(400).json({
+        success: false,
+        message: 'Jika dijadwalkan, tanggal, jam mulai, dan jam selesai wajib diisi semua.',
+      });
+    }
+
+    if (hasAllSchedule && toSeconds(nextEnd) <= toSeconds(nextStart)) {
       return res.status(400).json({
         success: false,
         message: 'Jam selesai harus lebih besar dari jam mulai.',
       });
+    }
+
+    let linkedGoal = null;
+    if (req.body.goal_id) {
+      linkedGoal = await WeeklyGoal.findOne({
+        where: { id: req.body.goal_id, user_id: req.user.id },
+      });
+      if (!linkedGoal) {
+        return res.status(404).json({
+          success: false,
+          message: 'Target mingguan tidak ditemukan.',
+        });
+      }
     }
 
     if (nextCategory === 'Tugas Kampus' && !nextDeadline) {
@@ -245,31 +291,28 @@ async function updateTask(req, res, next) {
       });
     }
 
-    if (req.body.goal_id) {
-      const goal = await WeeklyGoal.findOne({
-        where: { id: req.body.goal_id, user_id: req.user.id },
-      });
-      if (!goal) {
-        return res.status(404).json({
-          success: false,
-          message: 'Target mingguan tidak ditemukan.',
-        });
-      }
+    if (nextCategory === 'Belajar Mandiri' && !nextDeadline) {
+      const weekEnd = linkedGoal
+        ? linkedGoal.week_end_date
+        : resolveWeekPeriod({ weekStartDate: nextDate || undefined }).week_end_date;
+      nextDeadline = `${weekEnd}T23:59:00+07:00`;
     }
 
-    const conflict = await findTimeCollision({
-      userId: req.user.id,
-      scheduledDate: nextDate,
-      startTime: nextStart,
-      endTime: nextEnd,
-      excludeTaskId: task.id,
-    });
-
-    if (conflict) {
-      return res.status(409).json({
-        success: false,
-        message: 'Waktu bertabrakan dengan jadwal yang ada',
+    if (hasAllSchedule) {
+      const conflict = await findTimeCollision({
+        userId: req.user.id,
+        scheduledDate: nextDate,
+        startTime: nextStart,
+        endTime: nextEnd,
+        excludeTaskId: task.id,
       });
+
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          message: 'Waktu bertabrakan dengan jadwal yang ada',
+        });
+      }
     }
 
     await task.update({

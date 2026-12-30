@@ -41,9 +41,9 @@ const createTaskSchema = Joi.object({
   goal_id: Joi.number().integer().positive().allow(null).optional().messages({
     'number.base': 'goal_id harus berupa angka.',
   }),
-  scheduled_date: dateField.required(),
-  start_time: timeField.required(),
-  end_time: timeField.required(),
+  scheduled_date: dateField.allow(null).optional(),
+  start_time: timeField.allow(null).optional(),
+  end_time: timeField.allow(null).optional(),
   deadline: Joi.when('category', {
     is: 'Tugas Kampus',
     then: Joi.date().iso().required().messages({
@@ -56,7 +56,12 @@ const createTaskSchema = Joi.object({
   }),
   is_ai_recommended: Joi.boolean().optional(),
 }).custom((value, helpers) => {
-  if (toSeconds(value.end_time) <= toSeconds(value.start_time)) {
+  const hasAnySchedule = Boolean(value.scheduled_date || value.start_time || value.end_time);
+  const hasAllSchedule = Boolean(value.scheduled_date && value.start_time && value.end_time);
+  if (hasAnySchedule && !hasAllSchedule) {
+    return helpers.message('Jika dijadwalkan, tanggal, jam mulai, dan jam selesai wajib diisi semua.');
+  }
+  if (hasAllSchedule && toSeconds(value.end_time) <= toSeconds(value.start_time)) {
     return helpers.message('Jam selesai harus lebih besar dari jam mulai.');
   }
   return value;
@@ -77,9 +82,9 @@ const updateTaskSchema = Joi.object({
     'string.max': 'Sub-tipe maksimal 30 karakter.',
   }),
   goal_id: Joi.number().integer().positive().allow(null).optional(),
-  scheduled_date: dateField.optional(),
-  start_time: timeField.optional(),
-  end_time: timeField.optional(),
+  scheduled_date: dateField.allow(null).optional(),
+  start_time: timeField.allow(null).optional(),
+  end_time: timeField.allow(null).optional(),
   deadline: Joi.date().iso().allow(null).optional().messages({
     'date.format': 'Format deadline harus ISO date.',
   }),
@@ -122,6 +127,8 @@ const listTaskQuerySchema = Joi.object({
     .valid(...ALLOWED_STATUSES)
     .optional(),
   is_ai_recommended: Joi.boolean().optional(),
+  unscheduled: Joi.boolean().optional(),
+  goal_id: Joi.number().integer().positive().optional(),
   search: Joi.string().trim().max(100).allow('').optional(),
 });
 

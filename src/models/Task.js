@@ -34,15 +34,15 @@ const Task = sequelize.define(
     },
     scheduled_date: {
       type: DataTypes.DATEONLY,
-      allowNull: false,
+      allowNull: true,
     },
     start_time: {
       type: DataTypes.TIME,
-      allowNull: false,
+      allowNull: true,
     },
     end_time: {
       type: DataTypes.TIME,
-      allowNull: false,
+      allowNull: true,
     },
     deadline: {
       type: DataTypes.DATE,
