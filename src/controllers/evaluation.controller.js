@@ -437,7 +437,13 @@ async function getCurrentMonthlyEvaluation(req, res, next) {
     });
 
     const history3Months = await MonthlyEvaluation.findAll({
-      where: { user_id: req.user.id },
+      where: {
+        user_id: req.user.id,
+        [Op.or]: [
+          { year: { [Op.lt]: year } },
+          { year, month: { [Op.lte]: month } },
+        ],
+      },
       order: [
         ['year', 'DESC'],
         ['month', 'DESC'],
