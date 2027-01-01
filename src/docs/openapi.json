@@ -3,7 +3,7 @@
   "info": {
     "title": "DailyPlanner API",
     "version": "1.0.0",
-    "description": "Dokumentasi REST API backend **DailyPlanner** (Node.js, Express 5, PostgreSQL, Sequelize, JWT, Joi, Gemini AI).\n\n### Autentikasi\nEndpoint privat menggunakan `Authorization: Bearer <accessToken>` yang diperoleh dari `POST /api/auth/login` atau `POST /api/auth/register`. Refresh token dirotasi setiap kali `POST /api/auth/refresh` dipanggil dan dicabut ke tabel `revoked_tokens`.\n\n### Catatan Format\n- Tanggal: `YYYY-MM-DD` (contoh: `2026-12-28`)\n- Jam: `HH:MM` atau `HH:MM:SS` (disimpan dan dikembalikan sebagai `HH:MM:SS`)\n- Hari (`day_of_week`): `Senin`, `Selasa`, `Rabu`, `Kamis`, `Jumat`, `Sabtu`, `Minggu` (tanpa tanda apostrof pada `Jumat`)\n- Timestamp `deadline`: ISO 8601 (contoh: `2026-12-30T16:59:00.000Z`)"
+    "description": "Dokumentasi REST API backend **DailyPlanner** (Node.js, Express 5, PostgreSQL, Sequelize, JWT, Joi, Gemini AI).\n\n### Autentikasi\nEndpoint privat menggunakan `Authorization: Bearer <accessToken>` yang diperoleh dari `POST /api/auth/login` atau `POST /api/auth/register`. Refresh token dirotasi setiap kali `POST /api/auth/refresh` dipanggil dan dicabut ke tabel `revoked_tokens`.\n\n### Catatan Format\n- Tanggal: `YYYY-MM-DD` (contoh: `2026-12-28`)\n- Jam: `HH:MM` atau `HH:MM:SS` (disimpan dan dikembalikan sebagai `HH:MM:SS`)\n- Hari (`day_of_week`): `Senin`, `Selasa`, `Rabu`, `Kamis`, `Jumat`, `Sabtu`, `Minggu` (tanpa tanda apostrof pada `Jumat`)\n- Timestamp `deadline`: ISO 8601 (contoh: `2026-12-30T16:59:00.000Z`)\n- Kolom `DECIMAL` PostgreSQL/Sequelize pada response (seperti `run_distance_km`, `target_value`, `completion_rate`, `score_*`, `total_score`) dikembalikan sebagai `string`"
   },
   "servers": [
     {
@@ -650,6 +650,20 @@
             "in": "query",
             "required": false,
             "schema": { "type": "boolean" }
+          },
+          {
+            "name": "unscheduled",
+            "in": "query",
+            "required": false,
+            "description": "Filter task backlog tanpa jadwal (`true`) atau yang sudah terjadwal (`false`)",
+            "schema": { "type": "boolean" }
+          },
+          {
+            "name": "goal_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter task berdasarkan ID target mingguan",
+            "schema": { "type": "integer", "minimum": 1 }
           },
           {
             "name": "search",
@@ -1699,9 +1713,9 @@
           "deadline": { "type": "string", "format": "date-time", "nullable": true, "example": "2026-12-30T16:59:00.000Z" },
           "status": { "$ref": "#/components/schemas/TaskStatus" },
           "is_submitted": { "type": "boolean", "nullable": true, "example": null },
-          "run_distance_km": { "type": "number", "nullable": true, "example": 5.8 },
-          "run_pace": { "type": "number", "nullable": true, "example": 6.2 },
-          "run_duration_minutes": { "type": "number", "nullable": true, "example": 35.96 },
+          "run_distance_km": { "type": "string", "nullable": true, "example": "5.80" },
+          "run_pace": { "type": "string", "nullable": true, "example": "6.20" },
+          "run_duration_minutes": { "type": "string", "nullable": true, "example": "35.96" },
           "overtime_minutes": { "type": "integer", "nullable": true, "example": 0 },
           "proof_photo_path": { "type": "string", "nullable": true, "example": null },
           "is_ai_recommended": { "type": "boolean", "example": true },
@@ -1788,8 +1802,8 @@
           "user_id": { "type": "integer", "example": 1 },
           "title": { "type": "string", "maxLength": 100, "example": "Selesaikan Revisi Akhir & Demo PWS" },
           "category": { "$ref": "#/components/schemas/TaskCategory" },
-          "target_value": { "type": "number", "example": 4 },
-          "current_value": { "type": "number", "example": 1 },
+          "target_value": { "type": "string", "example": "4.00" },
+          "current_value": { "type": "string", "example": "1.00" },
           "unit": { "$ref": "#/components/schemas/GoalUnit" },
           "week_start_date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "example": "2026-12-28" },
           "week_end_date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "example": "2027-01-03" },
@@ -1891,12 +1905,12 @@
           "user_id": { "type": "integer", "example": 1 },
           "week_start_date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "example": "2026-12-21" },
           "week_end_date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "example": "2026-12-27" },
-          "completion_rate": { "type": "number", "example": 100 },
-          "score_tugas": { "type": "number", "example": 70 },
-          "score_belajar": { "type": "number", "example": 60 },
-          "score_lari": { "type": "number", "example": 237.67 },
-          "score_hiburan": { "type": "number", "example": 60 },
-          "total_score": { "type": "number", "example": 427.67 },
+          "completion_rate": { "type": "string", "example": "100.00" },
+          "score_tugas": { "type": "string", "example": "70.00" },
+          "score_belajar": { "type": "string", "example": "60.00" },
+          "score_lari": { "type": "string", "example": "237.67" },
+          "score_hiburan": { "type": "string", "example": "60.00" },
+          "total_score": { "type": "string", "example": "427.67" },
           "createdAt": { "type": "string", "format": "date-time" },
           "updatedAt": { "type": "string", "format": "date-time" }
         }
@@ -1918,12 +1932,12 @@
           "user_id": { "type": "integer", "example": 1 },
           "month": { "type": "integer", "minimum": 1, "maximum": 12, "example": 12 },
           "year": { "type": "integer", "example": 2026 },
-          "completion_rate": { "type": "number", "example": 98.33 },
-          "score_tugas": { "type": "number", "example": 197 },
-          "score_belajar": { "type": "number", "example": 180 },
-          "score_lari": { "type": "number", "example": 707.79 },
-          "score_hiburan": { "type": "number", "example": 170 },
-          "total_score": { "type": "number", "example": 1254.79 },
+          "completion_rate": { "type": "string", "example": "98.33" },
+          "score_tugas": { "type": "string", "example": "197.00" },
+          "score_belajar": { "type": "string", "example": "180.00" },
+          "score_lari": { "type": "string", "example": "707.79" },
+          "score_hiburan": { "type": "string", "example": "170.00" },
+          "total_score": { "type": "string", "example": "1254.79" },
           "trend_status": { "$ref": "#/components/schemas/TrendStatus" },
           "ai_feedback": { "type": "string", "example": "Kondisi Umum:\n...\n\nKekuatan Utama:\n...\n\nYang Perlu Diperbaiki:\n...\n\nSaran Konkret Bulan Depan:\n..." },
           "createdAt": { "type": "string", "format": "date-time" },

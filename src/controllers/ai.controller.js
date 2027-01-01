@@ -406,20 +406,58 @@ async function rescheduleTask(req, res, next) {
       });
     }
 
-    const durationMinutes = Math.max(15, toMinutes(task.end_time) - toMinutes(task.start_time));
-    const nextDate = target_date || task.scheduled_date;
-    const dayOfWeek = getDayNameFromDate(nextDate);
+    const nowWib = getNowInWIB();
+    if (target_date && target_date < nowWib.date) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tanggal tujuan penjadwalan ulang sudah terlewat.',
+      });
+    }
 
-    const [user, routines, otherTasks] = await Promise.all([
+    const durationMinutes =
+      task.start_time && task.end_time
+        ? Math.max(15, toMinutes(task.end_time) - toMinutes(task.start_time))
+        : 60;
+
+    // Jika task sudah lewat (atau tanpa target_date), mulai cari slot dari hari ini (WIB)
+    const searchStartDate = target_date
+      ? target_date
+      : task.scheduled_date && task.scheduled_date >= nowWib.date
+        ? task.scheduled_date
+        : nowWib.date;
+
+    let deadlineWib = null;
+    if (task.deadline) {
+      const deadlineDate = new Date(task.deadline);
+      if (!Number.isNaN(deadlineDate.getTime())) {
+        const parsedDeadline = toWIBDateAndMinutes(deadlineDate);
+        // Hanya batasi dengan deadline jika deadline masih di masa depan
+        if (
+          parsedDeadline.date > nowWib.date ||
+          (parsedDeadline.date === nowWib.date && parsedDeadline.minutes > nowWib.roundedMinutes)
+        ) {
+          deadlineWib = parsedDeadline;
+        }
+      }
+    }
+
+    const MAX_SCAN_DAYS = 14;
+    const cappedEndDate = addDaysToDate(searchStartDate, MAX_SCAN_DAYS - 1);
+    const searchEndDate =
+      deadlineWib && deadlineWib.date >= searchStartDate && deadlineWib.date <= cappedEndDate
+        ? deadlineWib.date
+        : cappedEndDate;
+
+    const [user, allRoutines, allOtherTasks] = await Promise.all([
       User.findByPk(req.user.id),
       Routine.findAll({
-        where: { user_id: req.user.id, day_of_week: dayOfWeek },
+        where: { user_id: req.user.id },
         order: [['start_time', 'ASC']],
       }),
       Task.findAll({
         where: {
           user_id: req.user.id,
-          scheduled_date: nextDate,
+          scheduled_date: { [Op.between]: [searchStartDate, searchEndDate] },
           id: { [Op.ne]: task.id },
         },
         order: [['start_time', 'ASC']],
@@ -433,34 +471,43 @@ async function rescheduleTask(req, res, next) {
       });
     }
 
-    const nowWib = getNowInWIB();
-    if (nextDate < nowWib.date) {
-      return res.status(400).json({
-        success: false,
-        message: 'Tanggal tujuan penjadwalan ulang sudah terlewat.',
+    let nextDate = searchStartDate;
+    let dayOfWeek = getDayNameFromDate(searchStartDate);
+    let freeSlots = [];
+
+    for (let cursorDate = searchStartDate; cursorDate <= searchEndDate; cursorDate = addDaysToDate(cursorDate, 1)) {
+      const cursorDayOfWeek = getDayNameFromDate(cursorDate);
+      const dayRoutines = allRoutines.filter((r) => r.day_of_week === cursorDayOfWeek);
+      const dayOtherTasks = allOtherTasks.filter((t) => t.scheduled_date === cursorDate);
+
+      const busyBlocks = [
+        ...dayRoutines.map((r) => ({ start_time: r.start_time, end_time: r.end_time })),
+        ...dayOtherTasks.map((t) => ({ start_time: t.start_time, end_time: t.end_time })),
+      ];
+
+      const slots = computeFreeSlots({
+        wakeTime: user.wake_time,
+        sleepTime: user.sleep_time,
+        busyBlocks,
+        durationMinutes,
+        minStartMinutes: cursorDate === nowWib.date ? nowWib.roundedMinutes : null,
+        maxEndMinutes: deadlineWib && cursorDate === deadlineWib.date ? deadlineWib.minutes : null,
       });
+
+      if (slots.length > 0) {
+        nextDate = cursorDate;
+        dayOfWeek = cursorDayOfWeek;
+        freeSlots = slots;
+        break;
+      }
     }
-
-    const busyBlocks = [
-      ...routines.map((r) => ({ start_time: r.start_time, end_time: r.end_time })),
-      ...otherTasks.map((t) => ({ start_time: t.start_time, end_time: t.end_time })),
-    ];
-
-    const freeSlots = computeFreeSlots({
-      wakeTime: user.wake_time,
-      sleepTime: user.sleep_time,
-      busyBlocks,
-      durationMinutes,
-      minStartMinutes: nextDate === nowWib.date ? nowWib.roundedMinutes : null,
-    });
 
     if (freeSlots.length === 0) {
       return res.status(409).json({
         success: false,
-        message:
-          nextDate === nowWib.date
-            ? 'Tidak ada slot waktu kosong yang tersisa untuk hari ini.'
-            : 'Tidak ada slot waktu kosong yang cukup untuk penjadwalan ulang pada tanggal ini.',
+        message: deadlineWib
+          ? 'Tidak ada slot waktu kosong yang tersisa hingga sebelum deadline.'
+          : 'Tidak ada slot waktu kosong yang cukup dalam 14 hari ke depan untuk penjadwalan ulang.',
       });
     }
 
