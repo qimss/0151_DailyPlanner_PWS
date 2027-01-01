@@ -33,6 +33,17 @@ function computeScoresFromTasks(
   entertainmentQuotaMinutes = DEFAULT_ENTERTAINMENT_QUOTA_MINUTES,
   runTargetMinutes = 0
 ) {
+  if (tasks.length === 0) {
+    return {
+      completion_rate: 0,
+      score_tugas: 0,
+      score_belajar: 0,
+      score_lari: 0,
+      score_hiburan: 0,
+      total_score: 0,
+    };
+  }
+
   let completedAll = 0;
   let tugasCompleted = 0;
   let tugasLate = 0;
